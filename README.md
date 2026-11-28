@@ -44,7 +44,17 @@ The report includes original paths, virtual destinations, owners, content hashes
 
 ## Declare the destination layout
 
-`--platform posix` is case-sensitive. `--platform windows` uses a conservative Unicode casefold policy and rejects reserved/ambiguous names in both members and scheme roots; it is **not** an exact Win32 filesystem emulator. Windows scheme roots must be ordinary drive-absolute paths; UNC/device namespaces are not supported.
+`--platform` selects an explicit lexical policy; it does not emulate the host filesystem or a particular installer.
+
+| Platform | Case | Unicode destination equivalence | Roots and components |
+|---|---|---|---|
+| `posix` | Sensitive | None: NFC and NFD remain distinct | Absolute POSIX virtual roots; no traversal |
+| `macos` | Sensitive | NFC normalization: canonically equivalent destinations collide | POSIX-style roots; no traversal |
+| `windows` | Conservative Unicode casefold | No additional normalization | Ordinary drive roots only; mixed separators normalize to `/`; UNC/device roots and traversal are rejected |
+
+Windows component validation rejects `CON`, `PRN`, `AUX`, `NUL`, `COM1..9`, `LPT1..9`, `CONIN$`, `CONOUT$` and their superscript-digit device forms, including names with extensions. It also rejects ADS/colon, trailing dots/spaces, control or invalid characters, and components longer than **255 UTF-16 code units** (a non-BMP character counts as two). Names are rejected rather than trimmed or rewritten. This is a conservative policy, **not an exact Win32 installer/filesystem emulator**.
+
+Wheel archive member names are always slash-only. Backslashes and mixed separators are rejected, never interpreted as alternate separators. Every JSON/HTML report includes this three-platform policy in `scope.platform_policy` together with the selected virtual roots.
 
 Defaults are virtual layouts printed in every report, not detected paths on your machine. Override with `--scheme scheme.json`:
 
@@ -69,6 +79,12 @@ All five roots are required. Header and script destinations in real installers c
 - Scanning stops at the first invalid input so an aborted input cannot repeatedly reuse the remaining byte budget. Summary bytes count validated inventories, not partial reads from the aborted input.
 - v0.1 supports Wheel-Version 1.0, stored/deflated payloads and SHA-256/384/512 RECORD hashes. ZIP64 central directories and multi-disk archives are rejected. Input bytes must remain stable during inspection.
 - CRC/RECORD consistency and SHA-256 identify bytes; **they do not prove origin, trustworthiness or absence of malware**. Python's ZIP implementation remains part of the trust boundary.
+
+## Report output race boundary
+
+Report destinations must have an existing ordinary parent directory. Symlink/reparse-point parents and symlink/non-file destinations are rejected before writing; temporary files are removed on failure.
+
+On POSIX, `atomic_write()` opens the parent with `O_NOFOLLOW`, creates and replaces the report through that directory descriptor, and revalidates parent identity before publication. Once open, the descriptor remains the anchor even if the parent's pathname is renamed. On Windows, the standard library has no trustworthy directory-handle-relative replace primitive: InstallScope checks non-reparse parent identity before writing and again immediately before `os.replace()`, failing closed when substitution is observed. A hostile swap in the final check-to-replace interval remains a documented Windows boundary, not a claim of anchored publication. Keep report directories unwritable by untrusted processes.
 
 **Not checked:** installed environments, generated console wrappers, rewritten script contents, `.pyc` files, dependency resolution, ABI compatibility, arbitrary installer side effects or vulnerabilities. No deletion, automatic repair or package execution is performed by the analyzer.
 

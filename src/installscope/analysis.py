@@ -2,7 +2,7 @@
 from pathlib import Path
 
 from .archive import inspect_wheel
-from .scheme import Scheme
+from .scheme import ARCHIVE_SEPARATOR_POLICY, PLATFORM_POLICY, Scheme
 
 
 def audit_wheels(paths, *, platform='posix', scheme=None, max_archive_bytes=268435456,
@@ -14,7 +14,10 @@ def audit_wheels(paths, *, platform='posix', scheme=None, max_archive_bytes=2684
                         'inventory_complete': False,
                         'byte_accounting': 'Summary counts validated inventories; partial bytes from an aborted input are not included. Scanning stops on the first invalid input.',
                         'meaning': 'CLEAR covers only the declared wheel payload write set, not whole-environment safety.',
-                        'windows_policy': 'conservative Unicode casefold with reserved-name rejection; not an exact Win32 filesystem emulator'}}
+                        'platform_policy': {name: {**policy, 'archive_member_separators': ARCHIVE_SEPARATOR_POLICY}
+                                            for name, policy in PLATFORM_POLICY.items()},
+                        'windows_policy': PLATFORM_POLICY['windows']['equivalence'] + ' ' +
+                                          PLATFORM_POLICY['windows']['component_policy']}}
     try:
         for name, value in [('max_archive_bytes', max_archive_bytes), ('max_uncompressed_bytes', max_uncompressed_bytes),
                             ('max_members', max_members), ('max_metadata_bytes', max_metadata_bytes)]:

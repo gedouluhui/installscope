@@ -3,31 +3,141 @@ from html import escape
 import json
 import os
 from pathlib import Path
+import secrets
+import stat
 import tempfile
+
+
+def _is_reparse_point(info):
+    return bool(getattr(info, 'st_file_attributes', 0) &
+                getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0x400))
+
+
+def _same_identity(first, second):
+    return (first.st_dev, first.st_ino) == (second.st_dev, second.st_ino)
+
+
+def _validate_parent(path, expected=None):
+    try:
+        current = os.lstat(path)
+    except FileNotFoundError:
+        raise ValueError('report parent must be an existing directory') from None
+    if stat.S_ISLNK(current.st_mode) or _is_reparse_point(current.st_mode) or not stat.S_ISDIR(current.st_mode):
+        raise ValueError('report parent must be an ordinary directory, not a symlink or reparse point')
+    if expected is not None and not _same_identity(current, expected):
+        raise ValueError('report parent identity changed during write')
+    return current
+
+
+def _validate_file_info(info):
+    if stat.S_ISLNK(info.st_mode) or _is_reparse_point(info.st_mode) or not stat.S_ISREG(info.st_mode):
+        raise ValueError('report destination must be an ordinary file, not a symlink or directory')
+
+
+def _validate_destination(path):
+    _validate_parent(path.parent)
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return None
+    _validate_file_info(info)
+    return info
+
+
+def _validate_posix_destination(parent_fd, name):
+    try:
+        info = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return None
+    _validate_file_info(info)
+    return info
 
 
 def validate_outputs(paths, inputs=()):
     outputs = [Path(p) for p in paths if p is not None]
     known = [Path(p) for p in inputs]
     for path in outputs:
-        if path.is_symlink() or not path.parent.is_dir() or (path.exists() and not path.is_file()):
-            raise ValueError('report paths need an existing parent and cannot be symlinks/directories')
+        _validate_destination(path)
         if any(path.resolve() == p.resolve() or
                (path.exists() and p.exists() and os.path.samefile(path, p)) for p in known):
             raise ValueError('report path aliases an input or another output')
         known.append(path)
 
 
+def _revalidate_posix_parent(parent_fd, parent, expected):
+    if not _same_identity(os.fstat(parent_fd), expected):
+        raise ValueError('report parent identity changed during write')
+    _validate_parent(parent, expected)
+
+
+def _atomic_write_posix(path, content):
+    parent, name = path.parent, path.name
+    _validate_destination(path)
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    parent_fd = os.open(parent, flags)
+    temporary = None
+    fd = None
+    try:
+        expected = os.fstat(parent_fd)
+        _revalidate_posix_parent(parent_fd, parent, expected)
+        _validate_posix_destination(parent_fd, name)
+        temporary = '.installscope-' + secrets.token_hex(16)
+        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=parent_fd)
+        stream = os.fdopen(fd, 'w', encoding='utf-8', newline='\n')
+        fd = None
+        with stream:
+            stream.write(content)
+        _revalidate_posix_parent(parent_fd, parent, expected)
+        _validate_posix_destination(parent_fd, name)
+        os.replace(temporary, name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
+        temporary = None
+    finally:
+        if fd is not None:
+            os.close(fd)
+        if temporary is not None:
+            try:
+                os.unlink(temporary, dir_fd=parent_fd)
+            except FileNotFoundError:
+                pass
+        os.close(parent_fd)
+
+
+def _atomic_write_windows(path, content):
+    _validate_destination(path)
+    expected = _validate_parent(path.parent)
+    fd, temporary = tempfile.mkstemp(prefix='.installscope-', dir=path.parent)
+    temporary = Path(temporary)
+    temporary_identity = os.fstat(fd)
+    try:
+        stream = os.fdopen(fd, 'w', encoding='utf-8', newline='\n')
+        fd = None
+        with stream:
+            stream.write(content)
+        # Windows has no dir_fd replace. Revalidate immediately before the native
+        # full-path replace and fail closed on substitution; see the documented
+        # boundary for a swap in the final check-to-replace interval.
+        _validate_parent(path.parent, expected)
+        _validate_destination(path)
+        os.replace(temporary, path)
+        temporary = None
+    finally:
+        if fd is not None:
+            os.close(fd)
+        if temporary is not None:
+            try:
+                current = os.stat(temporary, follow_symlinks=False)
+                if _same_identity(current, temporary_identity):
+                    os.unlink(temporary)
+            except FileNotFoundError:
+                pass
+
+
 def atomic_write(path, content):
     path = Path(path)
-    fd, temporary = tempfile.mkstemp(prefix='.installscope-', dir=path.parent)
-    try:
-        with os.fdopen(fd, 'w', encoding='utf-8', newline='\n') as stream:
-            stream.write(content)
-        os.replace(temporary, path)
-    finally:
-        if os.path.exists(temporary):
-            os.unlink(temporary)
+    if os.name == 'nt':
+        _atomic_write_windows(path, content)
+    else:
+        _atomic_write_posix(path, content)
 
 
 def to_html(report):

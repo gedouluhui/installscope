@@ -27,7 +27,7 @@ def main(argv=None):
     sub = p.add_subparsers(dest='command', required=True)
     a = sub.add_parser('audit')
     a.add_argument('wheels', nargs='+')
-    a.add_argument('--platform', choices=['posix', 'windows'], default='posix')
+    a.add_argument('--platform', choices=['posix', 'macos', 'windows'], default='posix')
     a.add_argument('--scheme')
     a.add_argument('--json')
     a.add_argument('--html')
