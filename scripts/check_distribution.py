@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -24,9 +25,10 @@ def run(command, cwd, env=None):
 
 
 def main():
-    wheels = list((ROOT / 'dist').glob('installscope-*.whl'))
-    require(len(wheels) == 1, 'build exactly one wheel in dist before checking it')
-    wheel = wheels[0]
+    match = re.search(r'^version\s*=\s*"([^"]+)"', (ROOT / 'pyproject.toml').read_text(encoding='utf-8'), re.MULTILINE)
+    require(match is not None, 'package version not found')
+    wheel = ROOT / 'dist' / f'installscope-{match.group(1)}-py3-none-any.whl'
+    require(wheel.is_file(), 'current wheel not found in dist')
     with zipfile.ZipFile(wheel) as archive:
         members = archive.namelist()
         require(len(set(members)) == len(members), 'duplicate wheel entries')

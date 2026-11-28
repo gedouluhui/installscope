@@ -27,7 +27,7 @@ def main(argv=None):
     sub = p.add_subparsers(dest='command', required=True)
     a = sub.add_parser('audit')
     a.add_argument('wheels', nargs='+')
-    a.add_argument('--platform', choices=['posix', 'windows'], default='posix')
+    a.add_argument('--platform', choices=['posix', 'macos', 'windows'], default='posix')
     a.add_argument('--scheme')
     a.add_argument('--json')
     a.add_argument('--html')
@@ -49,6 +49,8 @@ def main(argv=None):
             if len(raw) > 2097152:
                 raise ValueError('scheme JSON size limit exceeded')
             scheme = json.loads(raw, object_pairs_hook=unique_object)
+            if not isinstance(scheme, dict):
+                raise ValueError('an explicitly supplied scheme must be a JSON object; omit --scheme for defaults')
         report = audit_wheels(args.wheels, platform=args.platform, scheme=scheme,
                               max_archive_bytes=args.max_archive_bytes, max_uncompressed_bytes=args.max_uncompressed_bytes,
                               max_members=args.max_members, max_metadata_bytes=args.max_metadata_bytes)

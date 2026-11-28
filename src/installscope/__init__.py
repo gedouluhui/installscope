@@ -1,5 +1,6 @@
 """Read-only, declared-scheme wheel payload ownership analysis."""
+__version__ = '0.1.1'
+
 from .analysis import audit_wheels
 
-__version__ = '0.1.0'
 __all__ = ['audit_wheels', '__version__']

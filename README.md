@@ -46,7 +46,17 @@ The report includes original paths, virtual destinations, owners, content hashes
 
 ## Declare the destination layout
 
-`--platform posix` is case-sensitive. `--platform windows` uses a conservative Unicode casefold policy and rejects reserved/ambiguous names in both members and scheme roots; it is **not** an exact Win32 filesystem emulator. Windows scheme roots must be ordinary drive-absolute paths; UNC/device namespaces are not supported.
+`--platform` selects an explicit lexical policy; it does not emulate the host filesystem or a particular installer.
+
+| Platform | Case | Unicode destination equivalence | Roots and components |
+|---|---|---|---|
+| `posix` | Sensitive | None: NFC and NFD remain distinct | Absolute POSIX virtual roots; no traversal |
+| `macos` | Sensitive | NFC normalization: canonically equivalent destinations collide | POSIX-style roots; no traversal |
+| `windows` | Conservative Unicode casefold | No additional normalization | Ordinary drive roots only; mixed separators normalize to `/`; UNC/device roots and traversal are rejected |
+
+Windows component validation rejects `CON`, `PRN`, `AUX`, `NUL`, `COM1..9`, `LPT1..9`, `CONIN$`, `CONOUT$` and their superscript-digit device forms, including names with extensions. It also rejects ADS/colon, trailing dots/spaces, control or invalid characters, and components longer than **255 UTF-16 code units** (a non-BMP character counts as two). Names are rejected rather than trimmed or rewritten. This is a conservative policy, **not an exact Win32 installer/filesystem emulator**.
+
+Wheel archive member names are always slash-only. Backslashes and mixed separators are rejected, never interpreted as alternate separators. Every JSON/HTML report includes this three-platform policy in `scope.platform_policy` together with the selected virtual roots.
 
 Defaults are virtual layouts printed in every report, not detected paths on your machine. Override with `--scheme scheme.json`:
 
@@ -72,6 +82,12 @@ All five roots are required. Header and script destinations in real installers c
 - v0.1 supports Wheel-Version 1.0, stored/deflated payloads and SHA-256/384/512 RECORD hashes. ZIP64 central directories and multi-disk archives are rejected. Input bytes must remain stable during inspection.
 - CRC/RECORD consistency and SHA-256 identify bytes; **they do not prove origin, trustworthiness or absence of malware**. Python's ZIP implementation remains part of the trust boundary.
 
+## Report output race boundary
+
+Report destinations must have an existing ordinary parent directory. Symlink/reparse-point parents and symlink/non-file destinations are rejected before writing; temporary files are removed on failure.
+
+On POSIX, `atomic_write()` opens the parent with `O_NOFOLLOW`, creates and replaces the report through that directory descriptor, and revalidates parent identity before publication. Once open, the descriptor remains the anchor even if the parent's pathname is renamed. On Windows, `atomic_write()` opens and verifies an ordinary non-reparse parent with `CreateFileW`, sharing read/write but **not delete**; Windows then rejects parent rename/replacement until the handle closes. Temporary cleanup opens and verifies the exact file identity before handle-based deletion. This anchors the parent-replacement boundary without claiming a general `dir_fd` emulator. Operations still fail closed if the host cannot open or verify the required handles.
+
 **Not checked:** installed environments, generated console wrappers, rewritten script contents, `.pyc` files, dependency resolution, ABI compatibility, arbitrary installer side effects or vulnerabilities. No deletion, automatic repair or package execution is performed by the analyzer.
 
 ## Verify it
@@ -90,3 +106,34 @@ Tests cover actual ZIP corruption, remapping collisions, platform policy, legal 
 [Wheel specification](https://packaging.python.org/en/latest/specifications/binary-distribution-format/), [check-wheel-contents](https://pypi.org/project/check-wheel-contents/), wheel-inspect and pip-audit solve important adjacent problems. InstallScope focuses on declared **multi-wheel destination ownership**, not replacing these tools or claiming a new scanning algorithm.
 
 Small reproducible bug reports and additional installer-policy fixtures are welcome. Do not upload private wheels or sensitive reports. AI-assisted implementation; MIT. No PyPI publication, broad security certification or real-user adoption is claimed.
+
+## Quickstart and support
+
+### Problem
+Map local wheel payloads into a declared installation scheme and expose cross-package destination conflicts before installing anything.
+
+### Install
+```sh
+python -m pip install .
+```
+
+### Success
+```sh
+installscope demo --output demo
+```
+Expected: The self-generated clear and collision controls are both classified correctly; exit 0.
+
+### Deliberate failure
+```sh
+installscope audit demo/demo_a-1.0-py3-none-any.whl demo/demo_b-1.0-py3-none-any.whl --platform posix
+```
+Expected: The two payloads claim the same destination and the command exits 1.
+
+### Evidence and coverage boundaries
+Evidence includes actual ZIP corruption, remapping collisions, platform policy, legal namespaces, equal-byte ownership, file/directory prefixes, no-execution controls, and an independent pip oracle using only self-generated harmless wheels. CLEAR covers the declared payload write set, not overall environment safety.
+
+### Support status
+Version 0.1.1 supports Python 3.10+ with the standard library only. No PyPI publication or broad security certification is claimed. Maintenance is best-effort with no SLA.
+
+### Limitations
+Installed environments, generated wrappers, rewritten scripts, .pyc files, dependency resolution, ABI compatibility, arbitrary installer side effects, and vulnerabilities are not checked. CRC/RECORD and SHA-256 do not prove origin or absence of malware.
