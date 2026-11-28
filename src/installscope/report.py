@@ -22,7 +22,7 @@ def _validate_parent(path, expected=None):
         current = os.lstat(path)
     except FileNotFoundError:
         raise ValueError('report parent must be an existing directory') from None
-    if stat.S_ISLNK(current.st_mode) or _is_reparse_point(current.st_mode) or not stat.S_ISDIR(current.st_mode):
+    if stat.S_ISLNK(current.st_mode) or _is_reparse_point(current) or not stat.S_ISDIR(current.st_mode):
         raise ValueError('report parent must be an ordinary directory, not a symlink or reparse point')
     if expected is not None and not _same_identity(current, expected):
         raise ValueError('report parent identity changed during write')
@@ -30,7 +30,7 @@ def _validate_parent(path, expected=None):
 
 
 def _validate_file_info(info):
-    if stat.S_ISLNK(info.st_mode) or _is_reparse_point(info.st_mode) or not stat.S_ISREG(info.st_mode):
+    if stat.S_ISLNK(info.st_mode) or _is_reparse_point(info) or not stat.S_ISREG(info.st_mode):
         raise ValueError('report destination must be an ordinary file, not a symlink or directory')
 
 
@@ -102,20 +102,98 @@ def _atomic_write_posix(path, content):
         os.close(parent_fd)
 
 
+def _windows_file_info(handle):
+    import ctypes
+    from ctypes import wintypes
+
+    class Information(ctypes.Structure):
+        _fields_ = [('attributes', wintypes.DWORD), ('creation', wintypes.FILETIME),
+                    ('access', wintypes.FILETIME), ('write', wintypes.FILETIME),
+                    ('volume', wintypes.DWORD), ('size_high', wintypes.DWORD),
+                    ('size_low', wintypes.DWORD), ('links', wintypes.DWORD),
+                    ('index_high', wintypes.DWORD), ('index_low', wintypes.DWORD)]
+
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel.GetFileInformationByHandle.argtypes = (wintypes.HANDLE, ctypes.POINTER(Information))
+    kernel.GetFileInformationByHandle.restype = wintypes.BOOL
+    information = Information()
+    if not kernel.GetFileInformationByHandle(handle, ctypes.byref(information)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    identity = (information.volume, (information.index_high << 32) | information.index_low)
+    return information.attributes, identity
+
+
+def _open_windows_parent(path, expected):
+    import ctypes
+    from ctypes import wintypes
+
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel.CreateFileW.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+                                   wintypes.LPVOID, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE)
+    kernel.CreateFileW.restype = wintypes.HANDLE
+    kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+    kernel.CloseHandle.restype = wintypes.BOOL
+    handle = kernel.CreateFileW(str(path), 0x80000000, 0x00000003, None, 3, 0x02200000, None)
+    if handle == wintypes.HANDLE(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        attributes, identity = _windows_file_info(handle)
+        if attributes & getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0x400):
+            raise ValueError('report parent must be an ordinary directory, not a reparse point')
+        if identity != (expected.st_dev & 0xFFFFFFFF, expected.st_ino):
+            raise ValueError('report parent identity changed during write')
+        return handle, kernel
+    except BaseException:
+        kernel.CloseHandle(handle)
+        raise
+
+
+def _delete_windows_temporary(path, expected):
+    import ctypes
+    from ctypes import wintypes
+
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel.CreateFileW.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+                                   wintypes.LPVOID, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE)
+    kernel.CreateFileW.restype = wintypes.HANDLE
+    kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+    kernel.CloseHandle.restype = wintypes.BOOL
+    kernel.SetFileInformationByHandle.argtypes = (wintypes.HANDLE, ctypes.c_int,
+                                                  wintypes.LPVOID, wintypes.DWORD)
+    kernel.SetFileInformationByHandle.restype = wintypes.BOOL
+    handle = kernel.CreateFileW(str(path), 0x00010080, 0x00000007, None, 3, 0x02200000, None)
+    if handle == wintypes.HANDLE(-1).value:
+        error = ctypes.get_last_error()
+        if error in (2, 3):
+            return
+        raise ctypes.WinError(error)
+    try:
+        attributes, identity = _windows_file_info(handle)
+        if attributes & getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0x400):
+            raise OSError('temporary file identity changed during cleanup')
+        if identity != (expected.st_dev & 0xFFFFFFFF, expected.st_ino):
+            raise OSError('temporary file identity changed during cleanup')
+        delete = wintypes.BOOL(True)
+        if not kernel.SetFileInformationByHandle(handle, 4, ctypes.byref(delete), ctypes.sizeof(delete)):
+            raise ctypes.WinError(ctypes.get_last_error())
+    finally:
+        kernel.CloseHandle(handle)
+
+
 def _atomic_write_windows(path, content):
     _validate_destination(path)
     expected = _validate_parent(path.parent)
-    fd, temporary = tempfile.mkstemp(prefix='.installscope-', dir=path.parent)
-    temporary = Path(temporary)
-    temporary_identity = os.fstat(fd)
+    parent_handle, kernel = _open_windows_parent(path.parent, expected)
+    fd = None
+    temporary = None
     try:
+        fd, name = tempfile.mkstemp(prefix='.installscope-', dir=path.parent)
+        temporary = Path(name)
+        temporary_identity = os.fstat(fd)
         stream = os.fdopen(fd, 'w', encoding='utf-8', newline='\n')
         fd = None
         with stream:
             stream.write(content)
-        # Windows has no dir_fd replace. Revalidate immediately before the native
-        # full-path replace and fail closed on substitution; see the documented
-        # boundary for a swap in the final check-to-replace interval.
         _validate_parent(path.parent, expected)
         _validate_destination(path)
         os.replace(temporary, path)
@@ -124,12 +202,8 @@ def _atomic_write_windows(path, content):
         if fd is not None:
             os.close(fd)
         if temporary is not None:
-            try:
-                current = os.stat(temporary, follow_symlinks=False)
-                if _same_identity(current, temporary_identity):
-                    os.unlink(temporary)
-            except FileNotFoundError:
-                pass
+            _delete_windows_temporary(temporary, temporary_identity)
+        kernel.CloseHandle(parent_handle)
 
 
 def atomic_write(path, content):

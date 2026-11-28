@@ -79,6 +79,12 @@ class PlatformEquivalenceTests(unittest.TestCase):
         self.assertEqual(destination('windows', 'pkg/module.py'),
                          'c:/venv/lib/site-packages/pkg/module.py')
 
+    def test_windows_drive_root_remains_absolute_in_reported_scheme(self):
+        mapper = Scheme('windows', windows_scheme('C:/'))
+        self.assertEqual(mapper.values['purelib'], 'C:/')
+        self.assertEqual(destination('windows', 'pkg/module.py'),
+                         'c:/venv/lib/site-packages/pkg/module.py')
+
     def test_windows_rejects_unc_and_device_namespace_roots(self):
         for root in ('//server/share/venv', r'\\server\share\venv', r'\\?\C:\venv',
                      r'\\.\C:\venv', r'\Device\HarddiskVolume1\venv'):

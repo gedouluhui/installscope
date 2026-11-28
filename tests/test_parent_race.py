@@ -1,6 +1,7 @@
 """Report publication must not follow a replaced destination parent."""
 import os
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -102,16 +103,21 @@ class ParentRaceTests(unittest.TestCase):
                 nonlocal substituted
                 self.stream.__exit__(exc_type, exc, traceback)
                 if not substituted:
-                    # Substitute only after the temporary is closed, so Windows does
-                    # not require privileges or leave a sharing violation behind.
-                    intended.rename(retired)
+                    # Substitute only after the temporary is closed. Windows must
+                    # block the rename while the anchored parent handle is open.
+                    substituted = True
+                    try:
+                        intended.rename(retired)
+                    except OSError:
+                        if os.name == 'nt':
+                            raise ValueError('parent substitution blocked by anchored handle') from None
+                        raise
                     if os.name == 'posix':
                         intended.symlink_to(hostile, target_is_directory=True)
                     else:
                         hostile.rename(intended)
                         temporary = next(retired.glob('.installscope-*'))
                         os.rename(temporary, intended / temporary.name)
-                    substituted = True
 
         def substitute_on_close(*args, **kwargs):
             return SubstituteAfterWrite(real_fdopen(*args, **kwargs))
@@ -124,6 +130,49 @@ class ParentRaceTests(unittest.TestCase):
                          'a substituted parent must not receive the report')
         for directory in (intended, hostile, retired):
             self.assert_no_temporary_files(directory)
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows junction/reparse-point control')
+    def test_windows_junction_parent_is_rejected_without_writing_target(self):
+        outside = self.root / 'outside'
+        junction = self.root / 'reports'
+        outside.mkdir()
+        result = subprocess.run(['cmd', '/c', 'mklink', '/J', str(junction), str(outside)],
+                                capture_output=True, text=True, encoding='utf-8', errors='replace')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        try:
+            with self.assertRaises(ValueError):
+                atomic_write(junction / 'report.json', 'must not escape')
+            self.assertEqual(list(outside.iterdir()), [])
+        finally:
+            os.rmdir(junction)
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows cleanup handle control')
+    def test_failed_publication_cleanup_does_not_unlink_a_replacement_file(self):
+        report = self.root / 'report.json'
+        report.write_text('old', encoding='utf-8')
+        victim = self.root / 'victim'
+        victim.write_bytes(b'victim')
+        owned = self.root / 'owned-temporary'
+        real_unlink = os.unlink
+        temporary = []
+
+        def fail_replace(source, destination):
+            temporary.append(Path(source))
+            raise OSError('injected publication failure')
+
+        def replace_then_unlink(path):
+            if temporary and Path(path) == temporary[0]:
+                Path(path).rename(owned)
+                victim.rename(path)
+            return real_unlink(path)
+
+        with patch('installscope.report.os.replace', side_effect=fail_replace), \
+                patch('installscope.report.os.unlink', side_effect=replace_then_unlink):
+            with self.assertRaises(OSError):
+                atomic_write(report, 'not published')
+        self.assertTrue(victim.exists(), 'cleanup deleted a replacement file it did not own')
+        self.assertEqual(victim.read_bytes(), b'victim')
+        self.assertEqual(report.read_text(encoding='utf-8'), 'old')
 
     @unittest.skipUnless(os.name == 'posix', 'native dir_fd replacement is POSIX-only')
     def test_posix_native_replace_stays_in_opened_parent_after_last_check(self):

@@ -66,6 +66,8 @@ class Scheme:
                 for component in parsed.parts[1:]:
                     validate_windows_component(component)
             canonical = cls(value).as_posix().rstrip('/')
+            if platform == 'windows' and re.fullmatch(r'[A-Za-z]:', canonical):
+                canonical += '/'
             normalized[key] = unicodedata.normalize('NFC', canonical) if platform == 'macos' else canonical
         self.values = normalized
 
@@ -88,7 +90,7 @@ class Scheme:
             pieces = pieces[2:]
             if not pieces and item['kind'] == 'file':
                 raise ValueError('file cannot replace an installation scheme root')
-        path = self.values[key] + ('/' + '/'.join(pieces) if pieces else '')
+        path = self.values[key].rstrip('/') + ('/' + '/'.join(pieces) if pieces else '')
         if self.platform == 'windows':
             return path.casefold()
         return unicodedata.normalize('NFC', path) if self.platform == 'macos' else path
