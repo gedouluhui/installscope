@@ -1,13 +1,14 @@
 """Destination ownership, not arbitrary installer or malware simulation."""
 from pathlib import Path
 
+from . import __version__
 from .archive import inspect_wheel
 from .scheme import ARCHIVE_SEPARATOR_POLICY, PLATFORM_POLICY, Scheme
 
 
 def audit_wheels(paths, *, platform='posix', scheme=None, max_archive_bytes=268435456,
                  max_uncompressed_bytes=536870912, max_members=20000, max_metadata_bytes=2097152):
-    report = {'schema_version': 1, 'tool': 'installscope', 'version': '0.1.0', 'status': 'ERROR',
+    report = {'schema_version': 1, 'tool': 'installscope', 'version': __version__, 'status': 'ERROR',
               'inputs': [], 'inventory': [], 'findings': [], 'scheme': {},
               'summary': {'expanded_bytes': 0, 'archive_bytes': 0, 'members': 0},
               'scope': {'existing_environment_checked': False, 'installer_generated_files_checked': False,

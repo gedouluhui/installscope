@@ -131,7 +131,7 @@ Expected: The two payloads claim the same destination and the command exits 1.
 Evidence includes actual ZIP corruption, remapping collisions, platform policy, legal namespaces, equal-byte ownership, file/directory prefixes, no-execution controls, and an independent pip oracle using only self-generated harmless wheels. CLEAR covers the declared payload write set, not overall environment safety.
 
 ### Support status
-Version 0.1.0 supports Python 3.10+ with the standard library only. No PyPI publication or broad security certification is claimed. Maintenance is best-effort with no SLA.
+Version 0.1.1 supports Python 3.10+ with the standard library only. No PyPI publication or broad security certification is claimed. Maintenance is best-effort with no SLA.
 
 ### Limitations
 Installed environments, generated wrappers, rewritten scripts, .pyc files, dependency resolution, ABI compatibility, arbitrary installer side effects, and vulnerabilities are not checked. CRC/RECORD and SHA-256 do not prove origin or absence of malware.
