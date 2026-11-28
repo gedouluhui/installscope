@@ -199,11 +199,13 @@ def _atomic_write_windows(path, content):
         os.replace(temporary, path)
         temporary = None
     finally:
-        if fd is not None:
-            os.close(fd)
-        if temporary is not None:
-            _delete_windows_temporary(temporary, temporary_identity)
-        kernel.CloseHandle(parent_handle)
+        try:
+            if fd is not None:
+                os.close(fd)
+            if temporary is not None:
+                _delete_windows_temporary(temporary, temporary_identity)
+        finally:
+            kernel.CloseHandle(parent_handle)
 
 
 def atomic_write(path, content):

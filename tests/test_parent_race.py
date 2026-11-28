@@ -174,6 +174,21 @@ class ParentRaceTests(unittest.TestCase):
         self.assertEqual(victim.read_bytes(), b'victim')
         self.assertEqual(report.read_text(encoding='utf-8'), 'old')
 
+    @unittest.skipUnless(os.name == 'nt', 'Windows anchored-handle cleanup control')
+    def test_cleanup_failure_still_releases_anchored_parent(self):
+        parent = self.root / 'reports'
+        retired = self.root / 'retired'
+        parent.mkdir()
+        report = parent / 'report.json'
+        report.write_text('old', encoding='utf-8')
+        with patch('installscope.report.os.replace', side_effect=OSError('injected publication failure')), \
+                patch('installscope.report._delete_windows_temporary',
+                      side_effect=OSError('injected cleanup failure')):
+            with self.assertRaises(OSError):
+                atomic_write(report, 'not published')
+        parent.rename(retired)
+        self.assertEqual((retired / 'report.json').read_text(encoding='utf-8'), 'old')
+
     @unittest.skipUnless(os.name == 'posix', 'native dir_fd replacement is POSIX-only')
     def test_posix_native_replace_stays_in_opened_parent_after_last_check(self):
         intended = self.root / 'reports'
