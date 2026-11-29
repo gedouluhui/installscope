@@ -121,8 +121,8 @@ class FilenameAccepted(Exception):
 
 class WheelFilenameTests(unittest.TestCase):
     # Literal expectations derived from the wheel filename grammar, PEP 440,
-    # and independently checked against both pip and packaging. Keeping normal
-    # compatibility tags here isolates distribution, version and build edges.
+    # and pip's compatibility-tag parser. Keeping normal compatibility tags in
+    # the existing cases isolates distribution, version and build edges.
     CORPUS = (
         ('demo_pkg-v1.0-py3-none-any.whl', True),
         ('demo_pkg-v1.0-1-py3-none-any.whl', True),
@@ -191,12 +191,44 @@ class WheelFilenameTests(unittest.TestCase):
         ('demo_pkg-v1.0--1-py3-none-any.whl', False),
         ('demo_pkg-v1.0-1-abc-py3-none-any.whl', False),
         ('demo_pkg-v1.0-١abc-py3-none-any.whl', False),
+
+        # Empty compatibility components, including empty members of a
+        # dot-separated compressed tag set, are rejected by pip 26.3.
+        ('demo_pkg-v1.0---any.whl', False),
+        ('demo_pkg-v1.0--none-any.whl', False),
+        ('demo_pkg-v1.0-py3--any.whl', False),
+        ('demo_pkg-v1.0-py3-none-.whl', False),
+        ('demo_pkg-v1.0-.py3-none-any.whl', False),
+        ('demo_pkg-v1.0-py3.-none-any.whl', False),
+        ('demo_pkg-v1.0-py3..py2-none-any.whl', False),
+        ('demo_pkg-v1.0-py3-none..abi3-any.whl', False),
+        ('demo_pkg-v1.0-py3-none-.any.whl', False),
+        ('demo_pkg-v1.0-py3-none-any..win32.whl', False),
+        ('demo_pkg-v1.0-py3-none-any..whl', False),
+
+        # pip requires every Python tag value to be a Python identifier.
+        ('demo_pkg-v1.0-py$3-none-any.whl', False),
+        ('demo_pkg-v1.0-py 3-none-any.whl', False),
     )
 
-    # packaging 26.1 accepts an empty distribution name; pip and the wheel
-    # grammar reject it. Keep the literal assertion without claiming parity.
+    # packaging 26.1 accepts an empty distribution name and permits empty tag
+    # values and non-identifier Python tags; pip 26.3 and the wheel grammar
+    # reject them. Keep literal pip expectations without claiming parity.
     PACKAGING_DIVERGENCES = {
         '-v1.0-py3-none-any.whl',
+        'demo_pkg-v1.0---any.whl',
+        'demo_pkg-v1.0--none-any.whl',
+        'demo_pkg-v1.0-py3--any.whl',
+        'demo_pkg-v1.0-py3-none-.whl',
+        'demo_pkg-v1.0-.py3-none-any.whl',
+        'demo_pkg-v1.0-py3.-none-any.whl',
+        'demo_pkg-v1.0-py3..py2-none-any.whl',
+        'demo_pkg-v1.0-py3-none..abi3-any.whl',
+        'demo_pkg-v1.0-py3-none-.any.whl',
+        'demo_pkg-v1.0-py3-none-any..win32.whl',
+        'demo_pkg-v1.0-py3-none-any..whl',
+        'demo_pkg-v1.0-py$3-none-any.whl',
+        'demo_pkg-v1.0-py 3-none-any.whl',
     }
 
     def setUp(self):
@@ -247,6 +279,16 @@ class WheelFilenameTests(unittest.TestCase):
                 else:
                     actual = True
                 self.assertEqual(actual, expected)
+
+    def test_renamed_wheel_with_empty_compatibility_tags_is_error(self):
+        path = wheel(self.root, 'demo', {'pkg.py': b'x=1'})
+        renamed = path.with_name('demo-1.0---any.whl')
+        path.rename(renamed)
+        with self.assertRaises(PipInvalidWheelFilename):
+            PipWheel(renamed.name)
+        report = audit_wheels([renamed])
+        self.assertEqual(report['status'], 'ERROR', report['findings'])
+        self.assertEqual(report['inputs'], [])
 
     def test_legal_distribution_name_spellings_audit(self):
         for name, owner in (('demo_pkg', 'demo_pkg@1.0'), ('Démo.Pkg', 'démo_pkg@1.0')):

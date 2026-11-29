@@ -26,6 +26,11 @@ _VERSION_RE = re.compile(r"""
     (?:\+[a-z0-9]+(?:[._-][a-z0-9]+)*)?
 """, re.IGNORECASE | re.ASCII | re.VERBOSE)
 
+# pip's tag parser requires nonempty dot-separated values in all three
+# compatibility components and identifier Python tags. ABI and platform values
+# remain opaque strings rather than being restricted to an ASCII whitelist.
+_TAG_COMPONENT_RE = re.compile(r'[^.]+(?:\.[^.]+)*\Z')
+
 
 def normalize_name(name):
     return re.sub(r'[-_.]+', '_', name).lower()
@@ -108,6 +113,10 @@ def inspect_wheel(path, *, max_archive_bytes, max_uncompressed_bytes, max_member
         raise ValueError('unsupported wheel version token')
     if len(parts) == 6 and not re.fullmatch(r'[0-9][^\n-]*', parts[2]):
         raise ValueError('unsupported wheel build tag')
+    python_tag, abi_tag, platform_tag = parts[-3:]
+    if (not all(_TAG_COMPONENT_RE.fullmatch(tag) for tag in (python_tag, abi_tag, platform_tag))
+            or not all(value.isidentifier() for value in python_tag.split('.'))):
+        raise ValueError('unsupported wheel compatibility tag')
     compressed = path.stat().st_size
     if compressed > max_archive_bytes:
         raise ValueError('compressed archive budget exceeded')
