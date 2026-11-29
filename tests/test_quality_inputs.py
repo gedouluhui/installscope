@@ -7,11 +7,21 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 import zipfile
 import zlib
 
+from pip._internal.exceptions import InvalidWheelFilename as PipInvalidWheelFilename
+from pip._internal.models.wheel import Wheel as PipWheel
+
 from installscope import audit_wheels
+from installscope.archive import inspect_wheel
 from installscope.zipstream import iter_member
+
+try:
+    from packaging.utils import InvalidWheelFilename, parse_wheel_filename
+except ImportError:
+    InvalidWheelFilename = parse_wheel_filename = None
 from test_analysis import wheel
 from test_zipstream import record
 
@@ -103,6 +113,148 @@ class DescriptorTests(unittest.TestCase):
                 self.assertEqual(z.read('payload.bin'), bytes.fromhex('ac0a7ad5'))
             report = audit_wheels([path])
             self.assertEqual(report['status'], 'CLEAR', report['findings'])
+
+
+class FilenameAccepted(Exception):
+    """Stop immediately after filename validation, before reading ZIP bytes."""
+
+
+class WheelFilenameTests(unittest.TestCase):
+    # Literal expectations derived from the wheel filename grammar, PEP 440,
+    # and independently checked against both pip and packaging. Keeping normal
+    # compatibility tags here isolates distribution, version and build edges.
+    CORPUS = (
+        ('demo_pkg-v1.0-py3-none-any.whl', True),
+        ('demo_pkg-v1.0-1-py3-none-any.whl', True),
+        ('demo_pkg-v1.0-py2.py3-none-any.whl', True),
+        ('Demo.PKG-v1.0-cp311-cp311-manylinux_2_17_x86_64.whl', True),
+        ('demo_pkg-v1.0-py3-none-any.WHL', False),
+        ('demo_pkg-v1.0-py3-none-any.tar.gz', False),
+        ('demo_pkg-v1.0-none-any.whl', False),
+        ('demo_pkg-v1.0-py3-none-any-extra.whl', False),
+
+        ('_demo-v1.0-py3-none-any.whl', True),
+        ('Démo.Pkg-v1.0-py3-none-any.whl', True),
+        ('a-v1.0-py3-none-any.whl', True),
+        ('demo..pkg-v1.0-py3-none-any.whl', True),
+        ('-v1.0-py3-none-any.whl', False),
+        ('demo__pkg-v1.0-py3-none-any.whl', False),
+        ('demo___pkg-v1.0-py3-none-any.whl', False),
+        ('demo$pkg-v1.0-py3-none-any.whl', False),
+        ('demo pkg-v1.0-py3-none-any.whl', False),
+        ('demo!pkg-v1.0-py3-none-any.whl', False),
+        ('demo+pkg-v1.0-py3-none-any.whl', False),
+        ('demo-pkg-v1.0-py3-none-any.whl', False),
+
+        ('demo_pkg-2.3.4-py3-none-any.whl', True),
+        ('demo_pkg-v2.0-py3-none-any.whl', True),
+        ('demo_pkg-01.002-py3-none-any.whl', True),
+        ('demo_pkg-1!2.0-py3-none-any.whl', True),
+        ('demo_pkg-1.0alpha-py3-none-any.whl', True),
+        ('demo_pkg-1.0_beta2-py3-none-any.whl', True),
+        ('demo_pkg-1.0preview-py3-none-any.whl', True),
+        ('demo_pkg-1.0c1-py3-none-any.whl', True),
+        ('demo_pkg-1.0_1-py3-none-any.whl', False),
+        ('demo_pkg-1.0post-py3-none-any.whl', True),
+        ('demo_pkg-1.0rev2-py3-none-any.whl', True),
+        ('demo_pkg-1.0r3-py3-none-any.whl', True),
+        ('demo_pkg-1.0.dev-py3-none-any.whl', True),
+        ('demo_pkg-1.0a1.post2.dev3-py3-none-any.whl', True),
+        ('demo_pkg-1.0+ABC_001-py3-none-any.whl', True),
+        ('demo_pkg-1.0+linux_x86-py3-none-any.whl', True),
+        ('demo_pkg-1.0+abc.def-py3-none-any.whl', True),
+        ('demo_pkg--py3-none-any.whl', False),
+        ('demo_pkg-1..0-py3-none-any.whl', False),
+        ('demo_pkg-1.0_foo-py3-none-any.whl', False),
+        ('demo_pkg-1.0+-py3-none-any.whl', False),
+        ('demo_pkg-1.0+foo..bar-py3-none-any.whl', False),
+        ('demo_pkg-1.0+foo_-py3-none-any.whl', False),
+        ('demo_pkg-1.0+abc-def-py3-none-any.whl', False),
+        ('demo_pkg-1.0a1a2-py3-none-any.whl', False),
+        ('demo_pkg-1.0+ä-py3-none-any.whl', False),
+        ('demo_pkg-1.0.post1-py3-none-any.whl', True),
+        ('demo_pkg-1.0~-py3-none-any.whl', False),
+
+        ('demo_pkg-v1.0-0-py3-none-any.whl', True),
+        ('demo_pkg-v2.0-1-py3-none-any.whl', True),
+        ('demo_pkg-v1.0-01abc-py3-none-any.whl', True),
+        ('demo_pkg-v1.0-1abc-py3-none-any.whl', True),
+        ('demo_pkg-v1.0-1+local-py3-none-any.whl', True),
+        ('demo_pkg-v1.0-1!-py3-none-any.whl', True),
+        ('demo_pkg-v1.0-1_-py3-none-any.whl', True),
+        ('demo_pkg-v1.0-1abc.def-py3-none-any.whl', True),
+        ('demo_pkg-v1.0--py3-none-any.whl', False),
+        ('demo_pkg-v1.0-x!-py3-none-any.whl', False),
+        ('demo_pkg-v1.0-x-py3-none-any.whl', False),
+        ('demo_pkg-v1.0-a1-py3-none-any.whl', False),
+        ('demo_pkg-v1.0-!1-py3-none-any.whl', False),
+        ('demo_pkg-v1.0--1-py3-none-any.whl', False),
+        ('demo_pkg-v1.0-1-abc-py3-none-any.whl', False),
+        ('demo_pkg-v1.0-١abc-py3-none-any.whl', False),
+    )
+
+    # packaging 26.1 accepts an empty distribution name; pip and the wheel
+    # grammar reject it. Keep the literal assertion without claiming parity.
+    PACKAGING_DIVERGENCES = {
+        '-v1.0-py3-none-any.whl',
+    }
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+
+    def accepts_filename(self, filename):
+        path = self.root / filename
+        path.touch()
+        try:
+            with patch('installscope.archive.preflight_directory', side_effect=FilenameAccepted):
+                inspect_wheel(path, max_archive_bytes=1024, max_uncompressed_bytes=1024,
+                              max_members=10, max_metadata_bytes=1024)
+        except FilenameAccepted:
+            return True
+        except ValueError:
+            return False
+        self.fail('filename parser returned without accepting or rejecting ' + repr(filename))
+
+    def test_corpus_matches_literal_wheel_grammar(self):
+        for filename, expected in self.CORPUS:
+            with self.subTest(filename=filename):
+                self.assertEqual(self.accepts_filename(filename), expected)
+
+    def test_corpus_matches_pip(self):
+        for filename, expected in self.CORPUS:
+            with self.subTest(filename=filename):
+                try:
+                    PipWheel(filename)
+                except PipInvalidWheelFilename:
+                    actual = False
+                else:
+                    actual = True
+                self.assertEqual(actual, expected)
+
+    def test_corpus_matches_packaging(self):
+        if parse_wheel_filename is None:
+            self.skipTest('standalone packaging is not installed')
+        for filename, expected in self.CORPUS:
+            if filename in self.PACKAGING_DIVERGENCES:
+                continue
+            with self.subTest(filename=filename):
+                try:
+                    parse_wheel_filename(filename)
+                except InvalidWheelFilename:
+                    actual = False
+                else:
+                    actual = True
+                self.assertEqual(actual, expected)
+
+    def test_legal_distribution_name_spellings_audit(self):
+        for name, owner in (('demo_pkg', 'demo_pkg@1.0'), ('Démo.Pkg', 'démo_pkg@1.0')):
+            with self.subTest(name=name):
+                path = wheel(self.root, name, {'pkg.py': b'x=1'})
+                report = audit_wheels([path])
+                self.assertEqual(report['status'], 'CLEAR', report['findings'])
+                self.assertEqual(report['inputs'][0]['owner'], owner)
 
 
 if __name__ == '__main__':

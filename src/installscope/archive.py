@@ -14,6 +14,19 @@ import zipfile
 from .zipstream import iter_member
 
 
+# PEP 440 version grammar. Validation deliberately keeps the filename's raw
+# spelling so METADATA and dist-info identity checks remain exact.
+_VERSION_RE = re.compile(r"""
+    v?
+    (?:(?:[0-9]+)!)?
+    [0-9]+(?:\.[0-9]+)*
+    (?:[._-]?(?:alpha|a|beta|b|preview|pre|c|rc)[._-]?[0-9]*)?
+    (?:-[0-9]+|[._-]?(?:post|rev|r)[._-]?[0-9]*)?
+    (?:[._-]?dev[._-]?[0-9]*)?
+    (?:\+[a-z0-9]+(?:[._-][a-z0-9]+)*)?
+""", re.IGNORECASE | re.ASCII | re.VERBOSE)
+
+
 def normalize_name(name):
     return re.sub(r'[-_.]+', '_', name).lower()
 
@@ -87,11 +100,14 @@ def inspect_wheel(path, *, max_archive_bytes, max_uncompressed_bytes, max_member
     if not path.name.endswith('.whl'):
         raise ValueError('input must be a .whl file')
     parts = path.name[:-4].split('-')
-    if len(parts) not in (5, 6) or not re.fullmatch(r'[A-Za-z0-9_.]+', parts[0]):
+    if (len(parts) not in (5, 6) or not re.fullmatch(r'[\w.]+', parts[0])
+            or '__' in parts[0]):
         raise ValueError('unsupported wheel filename')
     dist, version = parts[:2]
-    if not re.fullmatch(r'[A-Za-z0-9_.!+]+', version):
+    if not _VERSION_RE.fullmatch(version):
         raise ValueError('unsupported wheel version token')
+    if len(parts) == 6 and not re.fullmatch(r'[0-9][^\n-]*', parts[2]):
+        raise ValueError('unsupported wheel build tag')
     compressed = path.stat().st_size
     if compressed > max_archive_bytes:
         raise ValueError('compressed archive budget exceeded')
