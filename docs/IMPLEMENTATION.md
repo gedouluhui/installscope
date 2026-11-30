@@ -47,3 +47,31 @@ Machine-readable source/wheel fingerprints, generator fingerprint, mutation evid
 - Windows report writes reject reparse-point parents using the complete stat result, then open the parent with `CreateFileW` and read/write sharing without delete sharing. Windows therefore rejects parent rename/replacement until publication or cleanup finishes. Temporary cleanup opens the exact file, verifies volume/file-index identity, and deletes through `SetFileInformationByHandle`; a pathname replacement is never unlinked merely because an earlier stat matched.
 
 The parent-race regression performs real directory operations after temporary writing. On POSIX it substitutes a symlink parent; on Windows the anchored parent handle blocks directory rename/replacement and the operation fails closed. A separate POSIX-native control substitutes the pathname at the replace call and confirms the open directory descriptor still publishes only into the original, renamed directory. Windows controls also create a real junction without administrator privileges and prove it is rejected, and inject a temporary-file replacement during failed-publication cleanup to prove the victim file is not deleted. Privileged Windows symlink-positive controls skip explicitly when symlink creation is unavailable; the junction, substitution and cleanup regressions do not skip.
+
+## Third independent review and correction round
+
+2026-11-30, owner-run Windows x64 / Python 3.12.3. Five review findings were reproduced before production edits with this command:
+
+```sh
+PYTHONPATH='src;tests' python -m unittest -v \
+  test_pip_report.PipReportTests.test_real_offline_pip_cross_target_uses_declared_selection_not_host_environment \
+  test_pip_report.PipReportTests.test_report_requires_dist_must_match_inspected_wheel_metadata \
+  test_pip_report.PipReportTests.test_report_closure_must_include_unconditional_wheel_dependency \
+  test_pip_report.PipReportTests.test_archive_inspection_failure_does_not_leave_selected_provenance \
+  test_pip_report.PipReportTests.test_wheelhouse_junction_ancestor_is_rejected
+```
+
+RED result: 5 tests ran and all 5 failed for the reviewed behavior. The cross-target CLI rejected the new target-selection arguments; forged report dependencies and an omitted unconditional dependency both returned CLEAR; a corrupt hash-matching wheel reported `selected_count=3`; and a real junction in the wheelhouse ancestry returned CLEAR.
+
+Corrections:
+
+- Pip-report mode now accepts caller-declared `target_python_version` and `target_platform`. `pip_report.environment` remains pip's host environment; `target_environment` and `target_selection` separately represent the effective compatibility target and its caller/report source. A real offline pip dry-run with `--python-version 3.10 --platform win_amd64 --implementation cp --abi cp310 --only-binary=:all:` selects a `cp310-cp310-win_amd64` wheel on the Python 3.12 host. The host-only control is incompatible; the explicit-target control is CLEAR with one inspected selection.
+- Wheelhouse validation checks every existing ancestor for Windows reparse points as well as the final directory. Real `cmd /c mklink /J` controls cover both a junction wheelhouse and `<junction>/wheelhouse`.
+- Archive inspection returns METADATA `Requires-Dist`. Pip-report auditing compares it exactly with each report entry, records `metadata_verified`, and rejects unconditional wheel dependencies absent from the report closure. Marker-bearing dependency selection remains pip's resolver responsibility and is not reimplemented.
+- Artifact status remains `pending_inspection` until `audit_wheels` commits an input. `selected_count` counts committed inputs only. A hash-matching wheel with a destroyed local ZIP header is ERROR with `selected_count=0`, no selected closure entries, and `inspection_failed`; later unattempted artifacts are `not_inspected`.
+
+GREEN evidence: the cross-target test passed 1/1; the two junction controls passed 2/2; dependency metadata/closure plus the real pip closure passed 3/3; archive-failure provenance plus selected/hash-mismatch controls passed 3/3. The full source command `PYTHONPATH=src python -m unittest discover -s tests -v` then passed 100 tests with 4 explicit platform skips. No version bump, commit, push, network resolution or package execution was performed.
+
+A standalone offline reproduction repeated the real pip cross-target dry-run and real `mklink /J` ancestor control. Its observed results were: pip host Python 3.12; host-only audit ERROR with `incompatible_wheel`; explicit 3.10/win_amd64 audit CLEAR with `selected_count=1`; junction-ancestor audit ERROR with `invalid_request` and `wheelhouse ancestors must not contain reparse points`.
+
+Distribution verification used `python -m build --wheel` and `python scripts/check_distribution.py`. The unchanged-version `installscope-0.1.2-py3-none-any.whl` had SHA-256 `c760a17522d03f1c7770631542842ec7b62e8e7a30a3b35a9ff55f1727ab886a`; payload allowlist, source-byte equality and isolated installed CLI all passed. A temporary `pip install --no-index --no-deps --target` installation was imported from that target outside the checkout, then `python -m unittest discover -s <repo>/tests -v` passed all 100 tests with the same 4 explicit skips. `python scripts/check_docs.py` passed with 8 required files and 7 local links.
