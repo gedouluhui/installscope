@@ -71,7 +71,8 @@ class Scheme:
             normalized[key] = unicodedata.normalize('NFC', canonical) if platform == 'macos' else canonical
         self.values = normalized
 
-    def destination(self, wheel, item):
+    def classify(self, wheel, item):
+        """Return the scheme category and the wheel declaration that chose it."""
         name = member_name(item['member'])
         pieces = name.split('/')
         if self.platform == 'windows':
@@ -79,6 +80,7 @@ class Scheme:
                 validate_windows_component(part)
         top = pieces[0]
         key = 'purelib' if wheel['root_is_purelib'] else 'platlib'
+        source = 'wheel-root-is-purelib'
         if top.endswith('.data'):
             if top != wheel['distribution'] + '-' + wheel['version'] + '.data':
                 raise ValueError('unexpected .data root')
@@ -87,9 +89,21 @@ class Scheme:
             if len(pieces) < 2 or pieces[1] not in KEYS:
                 raise ValueError('unsupported .data installation category')
             key = pieces[1]
+            source = 'wheel-data-category'
             pieces = pieces[2:]
             if not pieces and item['kind'] == 'file':
                 raise ValueError('file cannot replace an installation scheme root')
+        return {'scheme_key': key, 'scheme_source': source}
+
+    def destination(self, wheel, item):
+        classification = self.classify(wheel, item)
+        if classification is None:
+            return None
+        name = member_name(item['member'])
+        pieces = name.split('/')
+        if pieces[0].endswith('.data'):
+            pieces = pieces[2:]
+        key = classification['scheme_key']
         path = self.values[key].rstrip('/') + ('/' + '/'.join(pieces) if pieces else '')
         if self.platform == 'windows':
             return path.casefold()

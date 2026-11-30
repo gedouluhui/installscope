@@ -2,5 +2,6 @@
 __version__ = '0.1.2'
 
 from .analysis import audit_wheels
+from .pipreport import audit_pip_report
 
-__all__ = ['audit_wheels', '__version__']
+__all__ = ['audit_wheels', 'audit_pip_report', '__version__']

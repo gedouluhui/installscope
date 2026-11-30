@@ -11,10 +11,12 @@ import warnings
 import zipfile
 
 
-def wheel(root, name, payload, *, tamper=False, duplicate=False, symlink=False, pure=True, record_override=None):
-    prefix = name + '-1.0.dist-info/'
+def wheel(root, name, payload, *, tamper=False, duplicate=False, symlink=False, pure=True, record_override=None,
+          requires=(), version='1.0'):
+    prefix = name + '-' + version + '.dist-info/'
     files = dict(payload)
-    files[prefix + 'METADATA'] = ('Metadata-Version: 2.1\nName: ' + name + '\nVersion: 1.0\n').encode()
+    requirements = ''.join('Requires-Dist: ' + item + '\n' for item in requires)
+    files[prefix + 'METADATA'] = ('Metadata-Version: 2.1\nName: ' + name + '\nVersion: ' + version + '\n' + requirements).encode()
     files[prefix + 'WHEEL'] = ('Wheel-Version: 1.0\nRoot-Is-Purelib: ' + str(pure).lower() + '\nTag: py3-none-any\n').encode()
     records = io.StringIO(newline='')
     writer = csv.writer(records, lineterminator='\n')
@@ -27,7 +29,7 @@ def wheel(root, name, payload, *, tamper=False, duplicate=False, symlink=False, 
     files[prefix + 'RECORD'] = records.getvalue().encode()
     if tamper:
         files[next(iter(payload))] += b'tampered'
-    path = root / (name + '-1.0-py3-none-any.whl')
+    path = root / (name + '-' + version + '-py3-none-any.whl')
     with zipfile.ZipFile(path, 'w', compression=zipfile.ZIP_DEFLATED) as z:
         for key, value in files.items():
             if symlink and key == next(iter(payload)):
