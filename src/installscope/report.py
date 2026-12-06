@@ -118,12 +118,12 @@ def _windows_file_info(handle):
                     ('size_low', wintypes.DWORD), ('links', wintypes.DWORD),
                     ('index_high', wintypes.DWORD), ('index_low', wintypes.DWORD)]
 
-    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)  # type: ignore[attr-defined, unused-ignore]
     kernel.GetFileInformationByHandle.argtypes = (wintypes.HANDLE, ctypes.POINTER(Information))
     kernel.GetFileInformationByHandle.restype = wintypes.BOOL
     information = Information()
     if not kernel.GetFileInformationByHandle(handle, ctypes.byref(information)):
-        raise ctypes.WinError(ctypes.get_last_error())
+        raise ctypes.WinError(ctypes.get_last_error())  # type: ignore[attr-defined, unused-ignore]
     identity = (information.volume, (information.index_high << 32) | information.index_low)
     return information.attributes, identity
 
@@ -132,7 +132,7 @@ def _open_windows_parent(path, expected):
     import ctypes
     from ctypes import wintypes
 
-    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)  # type: ignore[attr-defined, unused-ignore]
     kernel.CreateFileW.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
                                    wintypes.LPVOID, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE)
     kernel.CreateFileW.restype = wintypes.HANDLE
@@ -140,7 +140,7 @@ def _open_windows_parent(path, expected):
     kernel.CloseHandle.restype = wintypes.BOOL
     handle = kernel.CreateFileW(str(path), 0x80000000, 0x00000003, None, 3, 0x02200000, None)
     if handle == wintypes.HANDLE(-1).value:
-        raise ctypes.WinError(ctypes.get_last_error())
+        raise ctypes.WinError(ctypes.get_last_error())  # type: ignore[attr-defined, unused-ignore]
     try:
         attributes, identity = _windows_file_info(handle)
         if attributes & getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0x400):
@@ -157,7 +157,7 @@ def _delete_windows_temporary(path, expected):
     import ctypes
     from ctypes import wintypes
 
-    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)  # type: ignore[attr-defined, unused-ignore]
     kernel.CreateFileW.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
                                    wintypes.LPVOID, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE)
     kernel.CreateFileW.restype = wintypes.HANDLE
@@ -168,10 +168,10 @@ def _delete_windows_temporary(path, expected):
     kernel.SetFileInformationByHandle.restype = wintypes.BOOL
     handle = kernel.CreateFileW(str(path), 0x00010080, 0x00000007, None, 3, 0x02200000, None)
     if handle == wintypes.HANDLE(-1).value:
-        error = ctypes.get_last_error()
+        error = ctypes.get_last_error()  # type: ignore[attr-defined, unused-ignore]
         if error in (2, 3):
             return
-        raise ctypes.WinError(error)
+        raise ctypes.WinError(error)  # type: ignore[attr-defined, unused-ignore]
     try:
         attributes, identity = _windows_file_info(handle)
         if attributes & getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0x400):
@@ -180,7 +180,7 @@ def _delete_windows_temporary(path, expected):
             raise OSError('temporary file identity changed during cleanup')
         delete = wintypes.BOOL(True)
         if not kernel.SetFileInformationByHandle(handle, 4, ctypes.byref(delete), ctypes.sizeof(delete)):
-            raise ctypes.WinError(ctypes.get_last_error())
+            raise ctypes.WinError(ctypes.get_last_error())  # type: ignore[attr-defined, unused-ignore]
     finally:
         kernel.CloseHandle(handle)
 
