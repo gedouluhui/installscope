@@ -4,8 +4,8 @@ import csv
 import hashlib
 import io
 import json
-from pathlib import Path
 import zipfile
+from pathlib import Path
 
 from .analysis import audit_wheels
 from .report import atomic_write, to_html

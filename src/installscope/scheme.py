@@ -1,13 +1,14 @@
 """Pure lexical destination mapping, never a filesystem write."""
-from pathlib import PurePosixPath, PureWindowsPath
 import re
 import unicodedata
+from pathlib import PurePosixPath, PureWindowsPath
+from typing import Any
 
 from .archive import member_name
 
 KEYS = {'purelib', 'platlib', 'scripts', 'headers', 'data'}
 PLATFORMS = ('posix', 'macos', 'windows')
-PLATFORM_POLICY = {
+PLATFORM_POLICY: dict[str, dict[str, Any]] = {
     'posix': {
         'case_sensitive': True,
         'unicode_normalization': 'none',

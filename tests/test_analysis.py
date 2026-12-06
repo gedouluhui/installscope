@@ -3,12 +3,12 @@ import csv
 import hashlib
 import importlib.util
 import io
-from pathlib import Path
 import stat
 import tempfile
 import unittest
 import warnings
 import zipfile
+from pathlib import Path
 
 
 def wheel(root, name, payload, *, tamper=False, duplicate=False, symlink=False, pure=True, record_override=None,

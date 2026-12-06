@@ -1,11 +1,16 @@
 """Portable escaped evidence, safe local output, no JavaScript."""
-from html import escape
 import json
 import os
-from pathlib import Path
 import secrets
 import stat
 import tempfile
+from html import escape
+from pathlib import Path
+
+# These flags are POSIX-only; typeshed does not declare them on Windows, and the
+# POSIX writer is unreachable there. getattr keeps the module importable and typed.
+_O_DIRECTORY = getattr(os, 'O_DIRECTORY', 0)
+_O_NOFOLLOW = getattr(os, 'O_NOFOLLOW', 0)
 
 
 def _is_reparse_point(info):
@@ -73,7 +78,7 @@ def _revalidate_posix_parent(parent_fd, parent, expected):
 def _atomic_write_posix(path, content):
     parent, name = path.parent, path.name
     _validate_destination(path)
-    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    flags = os.O_RDONLY | _O_DIRECTORY | _O_NOFOLLOW
     parent_fd = os.open(parent, flags)
     temporary = None
     fd = None
@@ -82,7 +87,7 @@ def _atomic_write_posix(path, content):
         _revalidate_posix_parent(parent_fd, parent, expected)
         _validate_posix_destination(parent_fd, name)
         temporary = '.installscope-' + secrets.token_hex(16)
-        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=parent_fd)
+        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_NOFOLLOW, 0o600, dir_fd=parent_fd)
         stream = os.fdopen(fd, 'w', encoding='utf-8', newline='\n')
         fd = None
         with stream:
@@ -217,7 +222,9 @@ def atomic_write(path, content):
 
 
 def to_html(report):
-    e = lambda x: escape(str(x), quote=True)
+    def e(x):
+        return escape(str(x), quote=True)
+
     findings = []
     for f in report['findings']:
         owners = ''.join('<li><b>' + e(i['owner']) + '</b> <code>' + e(i['member']) + '</code></li>' for i in f.get('owners', []))

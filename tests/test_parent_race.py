@@ -1,9 +1,9 @@
 """Report publication must not follow a replaced destination parent."""
 import os
-from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from installscope.report import atomic_write, validate_outputs

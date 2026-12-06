@@ -1,6 +1,10 @@
 # InstallScope
 
 [![CI](https://github.com/gedouluhui/installscope/actions/workflows/ci.yml/badge.svg)](https://github.com/gedouluhui/installscope/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/tag/gedouluhui/installscope?label=release&sort=semver)](https://github.com/gedouluhui/installscope/releases)
+[![Python](https://img.shields.io/badge/python-3.10%2B-blue)](https://github.com/gedouluhui/installscope/blob/main/pyproject.toml)
+[![License](https://img.shields.io/github/license/gedouluhui/installscope)](LICENSE)
+[![OpenSSF Scorecard](https://api.securityscorecards.dev/projects/github.com/gedouluhui/installscope/badge)](https://securityscorecards.dev/viewer/?uri=github.com/gedouluhui/installscope)
 
 **Different wheel paths can install to the same file. See the owners before installing.**
 
@@ -80,6 +84,18 @@ HTML includes the selected closure and scheme provenance. The same API is availa
 The report includes original paths, virtual destinations, owners, content hashes, input fingerprints, limits and coverage. Equal-content files with different owners still conflict: uninstalling one owner may remove a file another expects. Merely sharing a namespace **directory** is not a collision.
 
 `.pth` import lines are reported as information with line number and hash, without executing or embedding the code. They are not automatically malicious; automatic loading depends on location and the interpreter's site processing.
+
+### Where we are stricter than pip
+
+PEP 427 requires every wheel filename component to be non-empty. `pip` 26.1.2 (via
+`packaging`) accepts names that break that rule — an empty distribution name
+(`-1.0-py3-none-any.whl`), empty compatibility tags (`pkg-1.0---any.whl`), doubled dots and
+non-identifier Python tags. InstallScope rejects all of them and reports `ERROR`.
+
+The divergence is deliberate and tested: `tests/test_quality_inputs.py` lists every case in
+`PACKAGING_DIVERGENCES` and fails if either side changes, and CI pins `pip==26.1.2` so the
+comparison cannot drift silently. If you need pip's lenient parsing, that is pip's behaviour,
+not a contract this tool will reproduce.
 
 ## Declare the destination layout
 

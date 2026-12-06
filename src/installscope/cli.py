@@ -1,7 +1,7 @@
 import argparse
 import json
-from pathlib import Path
 import sys
+from pathlib import Path
 
 from .analysis import audit_wheels
 from .examples import demo

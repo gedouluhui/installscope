@@ -6,9 +6,10 @@ wheelhouse files, or imports package code. The report is the closure authority.
 import hashlib
 import json
 import os
-from pathlib import Path
 import re
 import stat
+from pathlib import Path
+from typing import Any
 
 from . import __version__
 from .analysis import audit_wheels
@@ -104,7 +105,7 @@ def load_pip_report(path, max_bytes):
         if not isinstance(digest, str) or not _SHA256_RE.fullmatch(digest):
             raise ValueError('pip artifact lacks a valid SHA-256')
         digest = digest.lower()
-        if 'hash' in archive:
+        if isinstance(archive, dict) and 'hash' in archive:
             declared = archive['hash']
             if not isinstance(declared, str) or declared.lower() != 'sha256=' + digest:
                 raise ValueError('pip artifact hash fields disagree')
@@ -294,7 +295,10 @@ def _file_sha256(path, limit):
     digest = hashlib.sha256()
     size = 0
     with path.open('rb') as stream:
-        for block in iter(lambda: stream.read(min(1048576, limit - size + 1)), b''):
+        while True:
+            block = stream.read(min(1048576, limit - size + 1))
+            if not block:
+                break
             size += len(block)
             if size > limit:
                 raise ValueError('wheel exceeds archive byte limit')
@@ -302,7 +306,7 @@ def _file_sha256(path, limit):
     return digest.hexdigest()
 
 
-def _empty_report(platform):
+def _empty_report(platform) -> dict[str, Any]:
     return {'schema_version': 1, 'tool': 'installscope', 'version': __version__, 'status': 'ERROR',
             'inputs': [], 'inventory': [], 'findings': [], 'scheme': {}, 'dependency_closure': [],
             'pip_report': {}, 'summary': {'expanded_bytes': 0, 'archive_bytes': 0, 'members': 0},
@@ -316,7 +320,7 @@ def _empty_report(platform):
 def audit_pip_report(report_path, wheelhouse, *, platform='posix', scheme=None, max_archive_bytes=268435456,
                      max_uncompressed_bytes=536870912, max_members=20000, max_metadata_bytes=2097152,
                      target_python_version=None, target_platform=None):
-    report = _empty_report(platform)
+    report: dict[str, Any] = _empty_report(platform)
     try:
         for name, value in [('max_archive_bytes', max_archive_bytes), ('max_uncompressed_bytes', max_uncompressed_bytes),
                             ('max_members', max_members), ('max_metadata_bytes', max_metadata_bytes)]:
@@ -338,7 +342,7 @@ def audit_pip_report(report_path, wheelhouse, *, platform='posix', scheme=None, 
         provenance['target_selection'] = target_selection
         report['pip_report'] = provenance
         report['dependency_closure'] = closure
-        index = {}
+        index: dict[tuple[str, str], list[tuple[Path, dict[str, str]]]] = {}
         try:
             entries = wheelhouse_paths(wheelhouse)
         except OSError as exc:
@@ -422,8 +426,8 @@ def audit_pip_report(report_path, wheelhouse, *, platform='posix', scheme=None, 
                     item['selected'] = False
                     item['artifact']['status'] = 'inspection_failed' if name in failed_names else 'not_inspected'
             provenance['selected_count'] = len(inspected_names)
-            for key in ('inputs', 'inventory', 'scheme', 'summary', 'limits'):
-                report[key] = audited[key]
+            for section in ('inputs', 'inventory', 'scheme', 'summary', 'limits'):
+                report[section] = audited[section]
             report['findings'] = selection_findings + audited['findings']
             report['scope'].update(audited['scope'])
             _validate_dependency_metadata(report, audited)

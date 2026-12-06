@@ -1,15 +1,15 @@
 """Regression controls for explicit policies and descriptor interpretation."""
 import io
 import json
-from pathlib import Path
 import struct
 import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
 import zipfile
 import zlib
+from pathlib import Path
+from unittest.mock import patch
 
 from pip._internal.exceptions import InvalidWheelFilename as PipInvalidWheelFilename
 from pip._internal.models.wheel import Wheel as PipWheel
@@ -211,9 +211,11 @@ class WheelFilenameTests(unittest.TestCase):
         ('demo_pkg-v1.0-py 3-none-any.whl', False),
     )
 
-    # packaging 26.1 accepts an empty distribution name and permits empty tag
-    # values and non-identifier Python tags; pip 26.3 and the wheel grammar
-    # reject them. Keep literal pip expectations without claiming parity.
+    # packaging 26.1 and pip 26.1.2 both accept an empty distribution name and permit
+    # empty tag values, doubled dots and non-identifier Python tags. PEP 427 requires
+    # every component to be non-empty, so InstallScope keeps rejecting them on purpose.
+    # The divergence is declared here rather than papered over, and
+    # `test_pip_divergences_are_real` fails if pip ever tightens its parser.
     PACKAGING_DIVERGENCES = {
         '-v1.0-py3-none-any.whl',
         'demo_pkg-v1.0---any.whl',
@@ -254,16 +256,29 @@ class WheelFilenameTests(unittest.TestCase):
             with self.subTest(filename=filename):
                 self.assertEqual(self.accepts_filename(filename), expected)
 
-    def test_corpus_matches_pip(self):
+    # pip parses these with the same lenient `packaging` code path, so the pip
+    # divergence set is identical to the packaging one.
+    PIP_DIVERGENCES = PACKAGING_DIVERGENCES
+
+    def pip_accepts(self, filename):
+        try:
+            PipWheel(filename)
+        except PipInvalidWheelFilename:
+            return False
+        return True
+
+    def test_corpus_matches_pip_except_documented_divergences(self):
         for filename, expected in self.CORPUS:
+            if filename in self.PIP_DIVERGENCES:
+                continue
             with self.subTest(filename=filename):
-                try:
-                    PipWheel(filename)
-                except PipInvalidWheelFilename:
-                    actual = False
-                else:
-                    actual = True
-                self.assertEqual(actual, expected)
+                self.assertEqual(self.pip_accepts(filename), expected)
+
+    def test_pip_divergences_are_real(self):
+        for filename in self.PIP_DIVERGENCES:
+            with self.subTest(filename=filename):
+                self.assertNotEqual(self.pip_accepts(filename), self.accepts_filename(filename),
+                                    'declared pip divergence no longer diverges: ' + filename)
 
     def test_corpus_matches_packaging(self):
         if parse_wheel_filename is None:
@@ -284,8 +299,10 @@ class WheelFilenameTests(unittest.TestCase):
         path = wheel(self.root, 'demo', {'pkg.py': b'x=1'})
         renamed = path.with_name('demo-1.0---any.whl')
         path.rename(renamed)
-        with self.assertRaises(PipInvalidWheelFilename):
-            PipWheel(renamed.name)
+        # pip 26.1.2 accepts this name; InstallScope rejects it per PEP 427. Assert the
+        # divergence explicitly so a change in either side is visible.
+        self.assertTrue(self.pip_accepts(renamed.name))
+        self.assertFalse(self.accepts_filename(renamed.name))
         report = audit_wheels([renamed])
         self.assertEqual(report['status'], 'ERROR', report['findings'])
         self.assertEqual(report['inputs'], [])

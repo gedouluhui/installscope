@@ -1,18 +1,17 @@
 """Read wheel payloads with bounded decompression. Never extract or execute."""
 import base64
 import csv
-from email.parser import BytesParser
-from email.policy import default
 import hashlib
 import io
-from pathlib import Path
 import re
 import stat
 import struct
 import zipfile
+from email.parser import BytesParser
+from email.policy import default
+from pathlib import Path
 
 from .zipstream import iter_member
-
 
 # PEP 440 version grammar. Validation deliberately keeps the filename's raw
 # spelling so METADATA and dist-info identity checks remain exact.
@@ -189,7 +188,7 @@ def inspect_wheel(path, *, max_archive_bytes, max_uncompressed_bytes, max_member
             offsets = sorted(i.header_offset for i in infos)
             if len(set(offsets)) != len(offsets):
                 raise ValueError('multiple entries reference the same local ZIP header')
-            bounds = dict(zip(offsets, offsets[1:] + [directory_offset]))
+            bounds = dict(zip(offsets, offsets[1:] + [directory_offset], strict=True))
             lookup, canonical = {}, set()
             for info in infos:
                 clean = member_name(info.filename)
@@ -306,6 +305,8 @@ def inspect_wheel(path, *, max_archive_bytes, max_uncompressed_bytes, max_member
                 if size != info.file_size:
                     raise ValueError('ZIP member size disagreement')
                 if record_hash:
+                    if expected is None:
+                        raise ValueError('payload requires a digest and size in RECORD')
                     actual = base64.urlsafe_b64encode(record_hash.digest()).rstrip(b'=').decode('ascii')
                     if actual != encoded or size != int(expected[1]):
                         raise ValueError('RECORD digest or size mismatch: ' + clean)

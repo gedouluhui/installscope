@@ -1,14 +1,15 @@
 """Adversarial local archives reproducing independent review findings."""
-from pathlib import Path
 import struct
 import tempfile
 import unittest
-from unittest.mock import patch
 import zipfile
 import zlib
+from pathlib import Path
+from unittest.mock import patch
+
+from test_analysis import wheel
 
 from installscope import audit_wheels
-from test_analysis import wheel
 
 EOCD = bytes([80, 75, 5, 6])
 ZIP64_END = bytes([80, 75, 6, 6])
