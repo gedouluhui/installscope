@@ -1,5 +1,6 @@
 """Destination ownership, not arbitrary installer or malware simulation."""
 from pathlib import Path
+from typing import Any
 
 from . import __version__
 from .archive import inspect_wheel
@@ -7,8 +8,9 @@ from .scheme import ARCHIVE_SEPARATOR_POLICY, PLATFORM_POLICY, Scheme
 
 
 def audit_wheels(paths, *, platform='posix', scheme=None, max_archive_bytes=268435456,
-                 max_uncompressed_bytes=536870912, max_members=20000, max_metadata_bytes=2097152):
-    report = {'schema_version': 1, 'tool': 'installscope', 'version': __version__, 'status': 'ERROR',
+                 max_uncompressed_bytes=536870912, max_members=20000, max_metadata_bytes=2097152,
+                 expected_sha256=None):
+    report: dict[str, Any] = {'schema_version': 1, 'tool': 'installscope', 'version': __version__, 'status': 'ERROR',
               'inputs': [], 'inventory': [], 'findings': [], 'scheme': {},
               'summary': {'expanded_bytes': 0, 'archive_bytes': 0, 'members': 0},
               'scope': {'existing_environment_checked': False, 'installer_generated_files_checked': False,
@@ -29,9 +31,12 @@ def audit_wheels(paths, *, platform='posix', scheme=None, max_archive_bytes=2684
         if not isinstance(paths, (list, tuple)) or not 1 <= len(paths) <= 1024:
             raise ValueError('provide 1..1024 explicit wheel paths')
         mapper = Scheme(platform, scheme)
-        report['scheme'] = {'platform': platform, 'roots': mapper.values}
+        report['scheme'] = {'platform': platform, 'roots': mapper.values,
+                            'source': 'explicit' if scheme is not None else 'default',
+                            'pip_scheme_used': False,
+                            'meaning': 'Declared virtual roots; pip reports do not provide installation scheme paths.'}
         owners = set()
-        destinations = {}
+        destinations: dict[str, list[dict[str, Any]]] = {}
         for path in paths:
             try:
                 w = inspect_wheel(path, max_archive_bytes=max_archive_bytes - report['summary']['archive_bytes'],
@@ -39,17 +44,27 @@ def audit_wheels(paths, *, platform='posix', scheme=None, max_archive_bytes=2684
                                   max_members=max_members - report['summary']['members'], max_metadata_bytes=max_metadata_bytes)
                 if w['owner'] in owners:
                     raise ValueError('duplicate distribution/version input')
+                if expected_sha256 is not None and w['sha256'] != expected_sha256.get(path.name):
+                    raise ValueError('wheel SHA-256 changed after report selection')
                 owners.add(w['owner'])
                 staged = []
                 for item in w['inventory']:
                     destination = mapper.destination(w, item)
                     if destination is not None:
-                        staged.append({**item, 'destination': destination, 'owner': w['owner']})
+                        classification = mapper.classify(w, item)
+                        provenance = {'platform': platform, 'root_source': report['scheme']['source'],
+                                      'root': mapper.values[classification['scheme_key']],
+                                      'category': classification['scheme_key'],
+                                      'wheel_root_is_purelib': w['root_is_purelib']}
+                        staged.append({**item, 'destination': destination, 'owner': w['owner'],
+                                       'scheme_key': classification['scheme_key'],
+                                       'scheme_source': classification['scheme_source'],
+                                       'scheme_provenance': provenance})
                 # Commit an inventory only after the whole wheel maps successfully.
                 for item in staged:
                     report['inventory'].append(item)
                     destinations.setdefault(item['destination'], []).append(item)
-                report['inputs'].append({k: w[k] for k in ('input', 'owner', 'sha256')})
+                report['inputs'].append({k: w[k] for k in ('input', 'owner', 'sha256', 'requires_dist')})
                 for name in report['summary']:
                     report['summary'][name] += w[name]
                 for item in w['startup']:

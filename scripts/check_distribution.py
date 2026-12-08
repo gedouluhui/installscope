@@ -2,12 +2,12 @@
 import hashlib
 import json
 import os
-from pathlib import Path
 import re
 import subprocess
 import sys
 import tempfile
 import zipfile
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -32,7 +32,10 @@ def main():
     with zipfile.ZipFile(wheel) as archive:
         members = archive.namelist()
         require(len(set(members)) == len(members), 'duplicate wheel entries')
-        require(all((m.startswith('installscope/') and m.endswith('.py')) or
+        # py.typed is the PEP 561 marker and the only non-.py file the package ships.
+        require('installscope/py.typed' in members, 'wheel is missing py.typed')
+        require(all(m == 'installscope/py.typed' or
+                    (m.startswith('installscope/') and m.endswith('.py')) or
                     (m.startswith('installscope-') and '.dist-info/' in m) for m in members),
                 'wheel contains a non-allowlisted payload')
         require(not any('..' in m.split('/') or '__pycache__' in m or m.endswith(('.pyc', '.env')) for m in members),

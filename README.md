@@ -1,6 +1,10 @@
 # InstallScope
 
 [![CI](https://github.com/gedouluhui/installscope/actions/workflows/ci.yml/badge.svg)](https://github.com/gedouluhui/installscope/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/tag/gedouluhui/installscope?label=release&sort=semver)](https://github.com/gedouluhui/installscope/releases)
+[![Python](https://img.shields.io/badge/python-3.10%2B-blue)](https://github.com/gedouluhui/installscope/blob/main/pyproject.toml)
+[![License](https://img.shields.io/github/license/gedouluhui/installscope)](LICENSE)
+[![OpenSSF Scorecard](https://api.securityscorecards.dev/projects/github.com/gedouluhui/installscope/badge)](https://securityscorecards.dev/viewer/?uri=github.com/gedouluhui/installscope)
 
 **Different wheel paths can install to the same file. See the owners before installing.**
 
@@ -31,6 +35,43 @@ assert report["status"] == "CLEAR", report["findings"]
 
 Runtime dependencies: **Python standard library only**. No server, vulnerability database, API key or package-index request.
 
+## Audit pip's resolved dependency selection
+
+Generate a report and wheelhouse in a separate, trusted step, then give both to InstallScope:
+
+```sh
+python -m pip install --dry-run --ignore-installed --report pip-report.json \
+  --find-links wheelhouse --no-index your-package
+installscope audit --pip-report pip-report.json --wheelhouse wheelhouse \
+  --platform windows --json result.json --html result.html
+```
+
+For a cross-target dry-run, repeat the resolver target explicitly when auditing; pip's report environment still describes the host running pip:
+
+```sh
+python -m pip install --dry-run --ignore-installed --only-binary=:all: \
+  --python-version 3.10 --platform win_amd64 --implementation cp --abi cp310 \
+  --find-links wheelhouse --no-index --report pip-report.json your-package
+installscope audit --pip-report pip-report.json --wheelhouse wheelhouse \
+  --target-python-version 3.10 --target-platform win_amd64 \
+  --platform windows --json result.json --html result.html
+```
+
+The pip commands above are optional and are **never run by InstallScope**. The analyzer only reads the local JSON report and matching local `.whl` files; it does not resolve requirements, contact indexes, fetch report URLs, install packages, or import/execute package code. Reports use pip's install-report schema version 1. `--pip-report` and `--wheelhouse` must be supplied together and cannot be combined with positional wheel paths. `--target-python-version` and `--target-platform` also require pip-report mode.
+
+Pip remains authoritative for the selected dependency closure. InstallScope matches each report entry to a wheelhouse artifact by PEP 503 normalized project name, normalized PEP 440 version, and the report's SHA-256. Missing wheels, multiple artifacts for one identity, wrong versions, incompatible interpreter/ABI/platform tags, and hash mismatches are **ERROR** findings. Duplicate report identities/projects, malformed or oversized reports, missing SHA-256 values, and disagreeing pip hash fields are also errors. Only report-selected wheels are hashed and audited; unrelated wheelhouse files are not opened as package payloads. Filename-tag compatibility is a conservative check against the effective target environment, not a replacement for pip's complete platform-tag or libc machinery.
+
+After archive inspection, every report `Requires-Dist` list must equal the inspected wheel's METADATA. Unconditional wheel dependencies must also have a report-closure entry; marker-bearing dependency selection remains pip's resolver responsibility. Wheelhouse paths and every existing ancestor are checked for Windows reparse points, including junctions. `selected_count` counts only wheels that completed archive inspection; failed or unattempted closure artifacts use `inspection_failed` or `not_inspected` and remain unselected.
+
+JSON output adds:
+
+- `pip_report`: report/wheelhouse provenance, pip version, host `environment`, effective `target_environment`, caller/report `target_selection` source, and successfully inspected selected count. `resolver_executed` is always false.
+- `dependency_closure`: every report artifact, normalized identity/version, root versus dependency role, verified `Requires-Dist`, original artifact URL as inert evidence, local wheel/status, SHA-256, and metadata-verification result. The URL is never fetched.
+- `scheme`: `default` or `explicit` root source and `pip_scheme_used: false`; pip reports do not declare destination roots.
+- Inventory `scheme_key`, `scheme_source`, and `scheme_provenance`: whether `Root-Is-Purelib` or a `.data/<category>` declaration chose the root, plus platform, category, root source, and actual virtual root.
+
+HTML includes the selected closure and scheme provenance. The same API is available as `audit_pip_report(report_path, wheelhouse, ...)` with the existing platform, scheme, and resource-limit options. The default report-size limit is the existing 2 MiB metadata limit; lower it with `--max-metadata-bytes` when desired.
+
 ## The result is deliberately scoped
 
 | Status / exit | Meaning |
@@ -43,6 +84,18 @@ Runtime dependencies: **Python standard library only**. No server, vulnerability
 The report includes original paths, virtual destinations, owners, content hashes, input fingerprints, limits and coverage. Equal-content files with different owners still conflict: uninstalling one owner may remove a file another expects. Merely sharing a namespace **directory** is not a collision.
 
 `.pth` import lines are reported as information with line number and hash, without executing or embedding the code. They are not automatically malicious; automatic loading depends on location and the interpreter's site processing.
+
+### Where we are stricter than pip
+
+PEP 427 requires every wheel filename component to be non-empty. `pip` 26.1.2 (via
+`packaging`) accepts names that break that rule — an empty distribution name
+(`-1.0-py3-none-any.whl`), empty compatibility tags (`pkg-1.0---any.whl`), doubled dots and
+non-identifier Python tags. InstallScope rejects all of them and reports `ERROR`.
+
+The divergence is deliberate and tested: `tests/test_quality_inputs.py` lists every case in
+`PACKAGING_DIVERGENCES` and fails if either side changes, and CI pins `pip==26.1.2` so the
+comparison cannot drift silently. If you need pip's lenient parsing, that is pip's behaviour,
+not a contract this tool will reproduce.
 
 ## Declare the destination layout
 
@@ -88,7 +141,7 @@ Report destinations must have an existing ordinary parent directory. Symlink/rep
 
 On POSIX, `atomic_write()` opens the parent with `O_NOFOLLOW`, creates and replaces the report through that directory descriptor, and revalidates parent identity before publication. Once open, the descriptor remains the anchor even if the parent's pathname is renamed. On Windows, `atomic_write()` opens and verifies an ordinary non-reparse parent with `CreateFileW`, sharing read/write but **not delete**; Windows then rejects parent rename/replacement until the handle closes. Temporary cleanup opens and verifies the exact file identity before handle-based deletion. This anchors the parent-replacement boundary without claiming a general `dir_fd` emulator. Operations still fail closed if the host cannot open or verify the required handles.
 
-**Not checked:** installed environments, generated console wrappers, rewritten script contents, `.pyc` files, dependency resolution, ABI compatibility, arbitrary installer side effects or vulnerabilities. No deletion, automatic repair or package execution is performed by the analyzer.
+**Not checked:** installed environments, generated console wrappers, rewritten script contents, `.pyc` files, dependency resolution, full ABI/platform-tag compatibility, arbitrary installer side effects or vulnerabilities. In pip-report mode, pip's already-resolved selection is checked for local artifact availability, archive/METADATA integrity and unconditional closure presence; InstallScope does not reproduce dependency resolution or evaluate marker-bearing dependency selection. No deletion, automatic repair or package execution is performed by the analyzer.
 
 ## Verify it
 
@@ -99,7 +152,7 @@ python -m build --wheel
 python scripts/check_distribution.py
 ```
 
-Tests cover actual ZIP corruption, remapping collisions, platform policy, legal namespaces, ownership of equal bytes, file/directory prefixes and no-execution controls. An independent pip oracle installs **only self-generated harmless wheels into separate temporary targets** and confirms root/`.data/purelib` mapping. This installation occurs only in the test, never in the analyzer. See [implementation evidence](docs/IMPLEMENTATION.md).
+Tests cover actual ZIP corruption, remapping collisions, platform policy, legal namespaces, ownership of equal bytes, file/directory prefixes and no-execution controls. An independent pip oracle installs **only self-generated harmless wheels into separate temporary targets** and confirms root/`.data/purelib` mapping. This installation occurs only in the test, never in the analyzer. A separate offline fixture uses `pip install --dry-run --report --no-index` to produce a real three-package dependency closure on each available CI platform; the analyzer is then guarded against subprocess, network, and package-code execution. A real offline cross-target dry-run proves that caller-declared `--target-python-version`/`--target-platform` selection is checked without rewriting pip's host environment. Windows controls create real junctions at the wheelhouse and at an ancestor. See [implementation evidence](docs/IMPLEMENTATION.md).
 
 ## Related work
 
@@ -130,10 +183,10 @@ installscope audit demo/demo_a-1.0-py3-none-any.whl demo/demo_b-1.0-py3-none-any
 Expected: The two payloads claim the same destination and the command exits 1.
 
 ### Evidence and coverage boundaries
-Evidence includes actual ZIP corruption, remapping collisions, platform policy, legal namespaces, equal-byte ownership, file/directory prefixes, no-execution controls, and an independent pip oracle using only self-generated harmless wheels. CLEAR covers the declared payload write set, not overall environment safety.
+Evidence includes actual ZIP corruption, remapping collisions, platform policy, legal namespaces, equal-byte ownership, file/directory prefixes, no-execution controls, an independent pip oracle using only self-generated harmless wheels, real offline pip dry-run dependency and cross-target reports, dependency-METADATA mismatch controls, archive-failure selection provenance, and real Windows wheelhouse/ancestor junctions. CLEAR covers the declared payload write set, not overall environment safety.
 
 ### Support status
 Version 0.1.2 supports Python 3.10+ with the standard library only. No PyPI publication or broad security certification is claimed. Maintenance is best-effort with no SLA.
 
 ### Limitations
-Installed environments, generated wrappers, rewritten scripts, .pyc files, dependency resolution, ABI compatibility, arbitrary installer side effects, and vulnerabilities are not checked. CRC/RECORD and SHA-256 do not prove origin or absence of malware.
+Installed environments, generated wrappers, rewritten scripts, .pyc files, independent dependency resolution, full ABI/platform-tag compatibility, marker-bearing dependency selection, arbitrary installer side effects, and vulnerabilities are not checked. Pip-report mode verifies pip's already-resolved local selection and unconditional closure presence; it does not resolve dependencies itself. CRC/RECORD and SHA-256 do not prove origin or absence of malware.

@@ -1,16 +1,17 @@
 """Explicit lexical equivalence policies, independent of the host filesystem."""
 import json
-from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unicodedata
 import unittest
+from pathlib import Path
+
+from test_analysis import wheel
 
 from installscope import audit_wheels
 from installscope.archive import member_name
 from installscope.scheme import Scheme, validate_windows_component
-from test_analysis import wheel
 
 
 def destination(platform, member):

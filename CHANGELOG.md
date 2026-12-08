@@ -4,6 +4,11 @@
 
 ## Unreleased
 
+- Add `audit --pip-report REPORT --wheelhouse DIRECTORY` and `audit_pip_report()` to consume pip's resolved install-report selection without resolving, downloading, installing, or executing packages.
+- Match local wheel artifacts by PEP 503 name, normalized PEP 440 version, and SHA-256; report missing, duplicate, incompatible, and hash-mismatched wheels as ERROR.
+- Report the selected dependency closure, pip target-environment provenance, and default/explicit scheme plus wheel category provenance in JSON and HTML.
+- Add offline, harmless pip dry-run dependency fixtures on available CI platforms, RED/GREEN edge-case coverage, and a `v*` tag trigger while preserving branch and pull-request checks.
+
 ## 0.1.1 — 2026-11-28
 
 - Complete independent scoped re-review of the Windows reparse-point, anchored-parent and cleanup-handle fixes.

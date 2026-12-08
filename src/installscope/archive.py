@@ -1,18 +1,17 @@
 """Read wheel payloads with bounded decompression. Never extract or execute."""
 import base64
 import csv
-from email.parser import BytesParser
-from email.policy import default
 import hashlib
 import io
-from pathlib import Path
 import re
 import stat
 import struct
 import zipfile
+from email.parser import BytesParser
+from email.policy import default
+from pathlib import Path
 
 from .zipstream import iter_member
-
 
 # PEP 440 version grammar. Validation deliberately keeps the filename's raw
 # spelling so METADATA and dist-info identity checks remain exact.
@@ -100,7 +99,54 @@ def preflight_directory(raw, max_members, max_archive_bytes):
     return cd_offset, count
 
 
-def inspect_wheel(path, *, max_archive_bytes, max_uncompressed_bytes, max_members, max_metadata_bytes):
+def normalize_identity(name):
+    """PEP 503 normalized project name (distinct from legacy wheel owner spelling)."""
+    return re.sub(r'[-_.]+', '-', name).lower()
+
+
+# Capturing form of the supported PEP 440 grammar, used only for canonical
+# identity comparison. Raw wheel/METADATA spelling remains separately validated.
+_NORMALIZE_VERSION_RE = re.compile(r"""
+    v?
+    (?:(?P<epoch>[0-9]+)!)?
+    (?P<release>[0-9]+(?:\.[0-9]+)*)
+    (?:[-._]?(?P<pre_l>alpha|a|beta|b|preview|pre|c|rc)[-._]?(?P<pre_n>[0-9]*))?
+    (?:-(?P<post_dash>[0-9]+)|[-._]?(?P<post_l>post|rev|r)[-._]?(?P<post_n>[0-9]*))?
+    (?:[-._]?dev[-._]?(?P<dev_n>[0-9]*))?
+    (?:\+(?P<local>[a-z0-9]+(?:[-._][a-z0-9]+)*))?
+""", re.IGNORECASE | re.ASCII | re.VERBOSE)
+
+
+def normalize_version(version):
+    if not isinstance(version, str):
+        raise ValueError('version must be a string')
+    match = _NORMALIZE_VERSION_RE.fullmatch(version)
+    if match is None:
+        raise ValueError('unsupported PEP 440 version token')
+    epoch = int(match['epoch'] or 0)
+    release = [int(part) for part in match['release'].split('.')]
+    while len(release) > 1 and release[-1] == 0:
+        release.pop()
+    result = (str(epoch) + '!' if epoch else '') + '.'.join(map(str, release))
+    if match['pre_l']:
+        label = match['pre_l'].lower()
+        label = {'alpha': 'a', 'beta': 'b', 'preview': 'rc', 'pre': 'rc', 'c': 'rc'}.get(label, label)
+        result += label + str(int(match['pre_n'] or 0))
+    post = match['post_dash'] or match['post_n']
+    if match['post_l'] or match['post_dash']:
+        result += '.post' + str(int(post or 0))
+    if match['dev_n'] is not None:
+        result += '.dev' + str(int(match['dev_n'] or 0))
+    if match['local']:
+        local = []
+        for part in re.split(r'[-._]', match['local'].lower()):
+            local.append(str(int(part)) if part.isdigit() else part)
+        result += '+' + '.'.join(local)
+    return result
+
+
+def wheel_filename(path):
+    """Validate a wheel filename and return its identity and compressed tags."""
     path = Path(path)
     if not path.name.endswith('.whl'):
         raise ValueError('input must be a .whl file')
@@ -117,6 +163,14 @@ def inspect_wheel(path, *, max_archive_bytes, max_uncompressed_bytes, max_member
     if (not all(_TAG_COMPONENT_RE.fullmatch(tag) for tag in (python_tag, abi_tag, platform_tag))
             or not all(value.isidentifier() for value in python_tag.split('.'))):
         raise ValueError('unsupported wheel compatibility tag')
+    return {'distribution': dist, 'version': version, 'python_tag': python_tag,
+            'abi_tag': abi_tag, 'platform_tag': platform_tag}
+
+
+def inspect_wheel(path, *, max_archive_bytes, max_uncompressed_bytes, max_members, max_metadata_bytes):
+    path = Path(path)
+    identity = wheel_filename(path)
+    dist, version = identity['distribution'], identity['version']
     compressed = path.stat().st_size
     if compressed > max_archive_bytes:
         raise ValueError('compressed archive budget exceeded')
@@ -134,7 +188,7 @@ def inspect_wheel(path, *, max_archive_bytes, max_uncompressed_bytes, max_member
             offsets = sorted(i.header_offset for i in infos)
             if len(set(offsets)) != len(offsets):
                 raise ValueError('multiple entries reference the same local ZIP header')
-            bounds = dict(zip(offsets, offsets[1:] + [directory_offset]))
+            bounds = dict(zip(offsets, offsets[1:] + [directory_offset], strict=True))
             lookup, canonical = {}, set()
             for info in infos:
                 clean = member_name(info.filename)
@@ -183,6 +237,11 @@ def inspect_wheel(path, *, max_archive_bytes, max_uncompressed_bytes, max_member
             real_name = one_header(metadata, 'Name')
             if normalize_name(real_name) != normalize_name(dist) or one_header(metadata, 'Version') != version:
                 raise ValueError('METADATA identity disagrees with filename')
+            requires_dist = [str(value).strip() for value in metadata.get_all('Requires-Dist', [])]
+            if len(requires_dist) > 1024 or any(
+                    not value or len(value) > 4096 or any(ord(char) < 32 for char in value)
+                    for value in requires_dist):
+                raise ValueError('invalid Requires-Dist metadata')
             if one_header(wheel_meta, 'Wheel-Version') != '1.0':
                 raise ValueError('only Wheel-Version 1.0 is supported')
             pure = one_header(wheel_meta, 'Root-Is-Purelib')
@@ -246,6 +305,8 @@ def inspect_wheel(path, *, max_archive_bytes, max_uncompressed_bytes, max_member
                 if size != info.file_size:
                     raise ValueError('ZIP member size disagreement')
                 if record_hash:
+                    if expected is None:
+                        raise ValueError('payload requires a digest and size in RECORD')
                     actual = base64.urlsafe_b64encode(record_hash.digest()).rstrip(b'=').decode('ascii')
                     if actual != encoded or size != int(expected[1]):
                         raise ValueError('RECORD digest or size mismatch: ' + clean)
@@ -260,8 +321,8 @@ def inspect_wheel(path, *, max_archive_bytes, max_uncompressed_bytes, max_member
             raise ValueError('input bytes changed during audit')
     return {'input': path.name, 'sha256': first, 'owner': normalize_name(real_name) + '@' + version,
             'distribution': dist, 'version': version, 'root_is_purelib': pure == 'true',
-            'inventory': inventory, 'startup': startup, 'expanded_bytes': expanded,
-            'archive_bytes': compressed, 'members': len(infos)}
+            'requires_dist': requires_dist, 'inventory': inventory, 'startup': startup,
+            'expanded_bytes': expanded, 'archive_bytes': compressed, 'members': len(infos)}
 
 
 def _hash_stream(stream):

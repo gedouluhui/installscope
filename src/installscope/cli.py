@@ -1,10 +1,11 @@
 import argparse
 import json
-from pathlib import Path
 import sys
+from pathlib import Path
 
 from .analysis import audit_wheels
 from .examples import demo
+from .pipreport import audit_pip_report
 from .report import atomic_write, to_html, validate_outputs
 
 
@@ -26,7 +27,11 @@ def main(argv=None):
     p = StructuredParser(description='Analyze wheel payload destination conflicts without installing packages.')
     sub = p.add_subparsers(dest='command', required=True)
     a = sub.add_parser('audit')
-    a.add_argument('wheels', nargs='+')
+    a.add_argument('wheels', nargs='*')
+    a.add_argument('--pip-report', help='pip install --report JSON describing the resolved selection')
+    a.add_argument('--wheelhouse', help='local directory containing the selected wheel artifacts')
+    a.add_argument('--target-python-version', help='caller-declared pip resolver Python version, e.g. 3.10')
+    a.add_argument('--target-platform', help='caller-declared pip resolver platform tag, e.g. win_amd64')
     a.add_argument('--platform', choices=['posix', 'macos', 'windows'], default='posix')
     a.add_argument('--scheme')
     a.add_argument('--json')
@@ -40,7 +45,20 @@ def main(argv=None):
             statuses = demo(args.output)
             print(json.dumps(statuses))
             return 0 if statuses == {'clear': 'CLEAR', 'collision': 'CONFLICT'} else 2
+        if bool(args.pip_report) != bool(args.wheelhouse):
+            raise ValueError('--pip-report and --wheelhouse must be supplied together')
+        if args.pip_report and args.wheels:
+            raise ValueError('positional wheels cannot be combined with --pip-report/--wheelhouse')
+        if (args.target_python_version or args.target_platform) and not args.pip_report:
+            raise ValueError('--target-python-version and --target-platform require --pip-report/--wheelhouse')
+        if not args.pip_report and not args.wheels:
+            raise ValueError('provide wheel paths or --pip-report with --wheelhouse')
         inputs = args.wheels + ([args.scheme] if args.scheme else [])
+        if args.pip_report:
+            inputs.append(args.pip_report)
+            # Protect every potential input before any report output is written.
+            from .pipreport import wheelhouse_paths
+            inputs.extend(str(path) for path in wheelhouse_paths(args.wheelhouse))
         validate_outputs([args.json, args.html], inputs)
         scheme = None
         if args.scheme:
@@ -51,9 +69,17 @@ def main(argv=None):
             scheme = json.loads(raw, object_pairs_hook=unique_object)
             if not isinstance(scheme, dict):
                 raise ValueError('an explicitly supplied scheme must be a JSON object; omit --scheme for defaults')
-        report = audit_wheels(args.wheels, platform=args.platform, scheme=scheme,
-                              max_archive_bytes=args.max_archive_bytes, max_uncompressed_bytes=args.max_uncompressed_bytes,
-                              max_members=args.max_members, max_metadata_bytes=args.max_metadata_bytes)
+        if args.pip_report:
+            report = audit_pip_report(args.pip_report, args.wheelhouse, platform=args.platform, scheme=scheme,
+                                      max_archive_bytes=args.max_archive_bytes,
+                                      max_uncompressed_bytes=args.max_uncompressed_bytes,
+                                      max_members=args.max_members, max_metadata_bytes=args.max_metadata_bytes,
+                                      target_python_version=args.target_python_version,
+                                      target_platform=args.target_platform)
+        else:
+            report = audit_wheels(args.wheels, platform=args.platform, scheme=scheme,
+                                  max_archive_bytes=args.max_archive_bytes, max_uncompressed_bytes=args.max_uncompressed_bytes,
+                                  max_members=args.max_members, max_metadata_bytes=args.max_metadata_bytes)
         text = json.dumps(report, indent=2, allow_nan=False, ensure_ascii=True)
         if args.json:
             atomic_write(args.json, text + '\n')
