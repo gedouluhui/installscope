@@ -1,0 +1,23 @@
+$ installscope demo --output demo
+{"clear": "CLEAR", "collision": "CONFLICT"}
+# exit 0: a clean wheelhouse and one with an overlapping destination
+
+$ python -m pip install --dry-run --ignore-installed --no-index --find-links demo --report pip-report.json demo_a==1.0 demo_b==1.0
+Looking in links: demo
+Processing .\demo\demo_a-1.0-py3-none-any.whl
+Processing .\demo\demo_b-1.0-py3-none-any.whl
+Would install demo_a-1.0 demo_b-1.0
+# exit 0: pip is willing to install both
+
+$ installscope audit --pip-report pip-report.json --wheelhouse demo
+{
+  "schema_version": 1,
+  "tool": "installscope",
+  "version": "0.1.3",
+  "status": "CONFLICT",
+  "inputs": [
+    {
+      "input": "demo_a-1.0-py3-none-any.whl",
+  [truncated; the exit code is the verdict]
+# exit 1: the same selection writes two payloads to one destination
+
