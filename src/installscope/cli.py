@@ -14,6 +14,12 @@ class StructuredParser(argparse.ArgumentParser):
         raise ValueError(message)
 
 
+_EXAMPLES = """examples:
+  installscope demo --output demo
+  installscope audit --pip-report report.json --wheelhouse wheels --json audit.json
+"""
+
+
 def unique_object(pairs):
     data = {}
     for key, value in pairs:
@@ -24,7 +30,11 @@ def unique_object(pairs):
 
 
 def main(argv=None):
-    p = StructuredParser(description='Analyze wheel payload destination conflicts without installing packages.')
+    p = StructuredParser(
+        prog='installscope',
+        description='Analyze wheel payload destination conflicts without installing packages.',
+        epilog=_EXAMPLES,
+        formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest='command', required=True)
     a = sub.add_parser('audit')
     a.add_argument('wheels', nargs='*')
