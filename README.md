@@ -6,12 +6,11 @@
 [![License](https://img.shields.io/github/license/gedouluhui/installscope)](LICENSE)
 [![OpenSSF Scorecard](https://api.securityscorecards.dev/projects/github.com/gedouluhui/installscope/badge)](https://securityscorecards.dev/viewer/?uri=github.com/gedouluhui/installscope)
 
+**Different wheel paths can install to the same file. See the owners before installing.**
 
 ![Recorded terminal session](docs/assets/demo.svg)
 
 *The demo builds a wheelhouse where two wheels claim the same destination. pip resolves the pair without complaint; `audit` reads the same pip report and exits 1 because installing both would overwrite one file. Paths shortened; every other character is the recorded output. Raw transcript: [docs/assets/demo.txt](docs/assets/demo.txt).*
-
-**Different wheel paths can install to the same file. See the owners before installing.**
 
 InstallScope reads local Python wheels, validates their declared payloads and maps them into a **declared virtual installation scheme**. It explains cross-package file ownership conflicts without installing, importing or executing the supplied packages.
 
